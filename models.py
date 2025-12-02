@@ -1,7 +1,8 @@
-from typing import Optional
+from typing import Any, Optional
 
-from sqlalchemy import ForeignKey, Index, Integer, REAL, Text, text, UniqueConstraint
+from sqlalchemy import Column, Enum, ForeignKey, Index, Integer, LargeBinary, REAL, Table, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.sql.sqltypes import NullType
 
 class Base(DeclarativeBase):
     pass
@@ -64,6 +65,48 @@ class Contacts(Base):
     project_contacts: Mapped[list['ProjectContacts']] = relationship('ProjectContacts', back_populates='contact')
     project_leads: Mapped[list['ProjectLeads']] = relationship('ProjectLeads', back_populates='contact')
     task_contacts: Mapped[list['TaskContacts']] = relationship('TaskContacts', back_populates='contact')
+
+
+# FTS5 virtual table - excluded from SQLAlchemy models (virtual tables don't need ORM mapping)
+# t_contacts_fts5 = Table(
+#     'contacts_fts5', Base.metadata,
+#     Column('id', NullType),
+#     Column('name', NullType),
+#     Column('email', NullType),
+#     Column('job_title', NullType)
+# )
+
+
+# FTS5 internal tables - excluded from SQLAlchemy models
+# These are virtual table internals that don't need ORM mapping
+# class ContactsFts5Config(Base):
+#     __tablename__ = 'contacts_fts5_config'
+#     k: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     v: Mapped[Optional[Any]] = mapped_column(NullType)
+# 
+# class ContactsFts5Content(Base):
+#     __tablename__ = 'contacts_fts5_content'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     c0: Mapped[Optional[Any]] = mapped_column(NullType)
+#     c1: Mapped[Optional[Any]] = mapped_column(NullType)
+#     c2: Mapped[Optional[Any]] = mapped_column(NullType)
+#     c3: Mapped[Optional[Any]] = mapped_column(NullType)
+# 
+# class ContactsFts5Data(Base):
+#     __tablename__ = 'contacts_fts5_data'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+# 
+# class ContactsFts5Docsize(Base):
+#     __tablename__ = 'contacts_fts5_docsize'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+# 
+# class ContactsFts5Idx(Base):
+#     __tablename__ = 'contacts_fts5_idx'
+#     segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     term: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     pgno: Mapped[Optional[Any]] = mapped_column(NullType)
 
 
 class Events(Base):
@@ -143,6 +186,44 @@ class Notes(Base):
     project_notes: Mapped[list['ProjectNotes']] = relationship('ProjectNotes', back_populates='note')
 
 
+# FTS5 virtual table - excluded from SQLAlchemy models
+# t_notes_fts5 = Table(
+#     'notes_fts5', Base.metadata,
+#     Column('id', NullType),
+#     Column('title', NullType),
+#     Column('content', NullType)
+# )
+
+# FTS5 internal tables - excluded from SQLAlchemy models
+# class NotesFts5Config(Base):
+#     __tablename__ = 'notes_fts5_config'
+#     k: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     v: Mapped[Optional[Any]] = mapped_column(NullType)
+# 
+# class NotesFts5Content(Base):
+#     __tablename__ = 'notes_fts5_content'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     c0: Mapped[Optional[Any]] = mapped_column(NullType)
+#     c1: Mapped[Optional[Any]] = mapped_column(NullType)
+#     c2: Mapped[Optional[Any]] = mapped_column(NullType)
+# 
+# class NotesFts5Data(Base):
+#     __tablename__ = 'notes_fts5_data'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+# 
+# class NotesFts5Docsize(Base):
+#     __tablename__ = 'notes_fts5_docsize'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+# 
+# class NotesFts5Idx(Base):
+#     __tablename__ = 'notes_fts5_idx'
+#     segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     term: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     pgno: Mapped[Optional[Any]] = mapped_column(NullType)
+
+
 class Projects(Base):
     __tablename__ = 'projects'
 
@@ -217,6 +298,38 @@ class Projects(Base):
     project_subscribers: Mapped[list['ProjectSubscribers']] = relationship('ProjectSubscribers', back_populates='project')
     project_teams: Mapped[list['ProjectTeams']] = relationship('ProjectTeams', back_populates='project')
     task_projects: Mapped[list['TaskProjects']] = relationship('TaskProjects', back_populates='project')
+
+
+# FTS5 virtual table - excluded from SQLAlchemy models
+# t_projects_fts5 = Table(
+#     'projects_fts5', Base.metadata,
+#     Column('id', NullType),
+#     Column('name', NullType),
+#     Column('summary', NullType)
+# )
+
+
+# FTS5 internal tables - excluded from SQLAlchemy models
+# class ProjectsFts5Config(Base):
+#     __tablename__ = 'projects_fts5_config'
+#     k: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     v: Mapped[Optional[Any]] = mapped_column(NullType)
+# 
+# class ProjectsFts5Data(Base):
+#     __tablename__ = 'projects_fts5_data'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+# 
+# class ProjectsFts5Docsize(Base):
+#     __tablename__ = 'projects_fts5_docsize'
+#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+#     sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+# 
+# class ProjectsFts5Idx(Base):
+#     __tablename__ = 'projects_fts5_idx'
+#     segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     term: Mapped[Any] = mapped_column(NullType, primary_key=True)
+#     pgno: Mapped[Optional[Any]] = mapped_column(NullType)
 
 
 class Reservations(Base):
@@ -330,6 +443,24 @@ class Teams(Base):
     project_teams: Mapped[list['ProjectTeams']] = relationship('ProjectTeams', back_populates='team')
 
 
+class Threads(Base):
+    __tablename__ = 'threads'
+    __table_args__ = (
+        Index('idx_threads_user_last_active', 'user_id', 'last_active_at'),
+    )
+
+    user_id: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_active_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    thread_id: Mapped[Optional[str]] = mapped_column(Text, primary_key=True)
+    title: Mapped[Optional[str]] = mapped_column(Text)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('0'))
+    total_cost: Mapped[Optional[float]] = mapped_column(REAL, server_default=text('0.0'))
+    metadata_: Mapped[Optional[str]] = mapped_column('metadata', Text)
+
+    messages: Mapped[list['Messages']] = relationship('Messages', back_populates='thread')
+
+
 class User(Base):
     __tablename__ = 'user'
 
@@ -345,6 +476,7 @@ class User(Base):
 
     account: Mapped[list['Account']] = relationship('Account', back_populates='user')
     layout_templates: Mapped[list['LayoutTemplates']] = relationship('LayoutTemplates', back_populates='user')
+    messages_legacy: Mapped[list['MessagesLegacy']] = relationship('MessagesLegacy', back_populates='user')
     project_resource_persons: Mapped[list['ProjectResourcePersons']] = relationship('ProjectResourcePersons', back_populates='user')
     project_subscribers: Mapped[list['ProjectSubscribers']] = relationship('ProjectSubscribers', back_populates='user')
     reservation_assignees: Mapped[list['ReservationAssignees']] = relationship('ReservationAssignees', back_populates='user')
@@ -399,6 +531,25 @@ class LayoutTemplates(Base):
 
 class Messages(Base):
     __tablename__ = 'messages'
+    __table_args__ = (
+        UniqueConstraint('thread_id', 'msg_order'),
+        Index('idx_messages_thread_id', 'thread_id'),
+        Index('idx_messages_thread_order', 'thread_id', 'msg_order')
+    )
+
+    thread_id: Mapped[str] = mapped_column(ForeignKey('threads.thread_id', ondelete='CASCADE'), nullable=False)
+    role: Mapped[str] = mapped_column(Enum('user', 'assistant', 'system', 'tool'), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    msg_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_id: Mapped[Optional[str]] = mapped_column(Text, primary_key=True)
+    metadata_: Mapped[Optional[str]] = mapped_column('metadata', Text)
+
+    thread: Mapped['Threads'] = relationship('Threads', back_populates='messages')
+
+
+class MessagesLegacy(Base):
+    __tablename__ = 'messages_legacy'
 
     thread_id: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[Optional[str]] = mapped_column(ForeignKey('user.id'))
@@ -416,7 +567,7 @@ class Messages(Base):
     render_type: Mapped[Optional[str]] = mapped_column(Text)
     query_result: Mapped[Optional[str]] = mapped_column(Text)
 
-    user: Mapped[Optional['User']] = relationship('User', back_populates='messages')
+    user: Mapped[Optional['User']] = relationship('User', back_populates='messages_legacy')
 
 
 class ProjectActivityTypes(Base):

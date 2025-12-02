@@ -81,8 +81,16 @@ def create_crud_router(db_model, db_dependency):
 
 # --- 4. THE MASTER LOADER ---
 def auto_register_routes(app, models_module, db_dependency):
+    # Exclude FTS5 tables from auto-registration
+    excluded_tables = {'contacts_fts5', 'notes_fts5', 'projects_fts5', 
+                       'contacts_fts5_config', 'contacts_fts5_content', 'contacts_fts5_data', 
+                       'contacts_fts5_docsize', 'contacts_fts5_idx',
+                       'notes_fts5_config', 'notes_fts5_content', 'notes_fts5_data',
+                       'notes_fts5_docsize', 'notes_fts5_idx',
+                       'projects_fts5_config', 'projects_fts5_data', 'projects_fts5_docsize', 'projects_fts5_idx'}
+    
     for name, cls in sys_inspect.getmembers(models_module, sys_inspect.isclass):
-        if hasattr(cls, "__tablename__"):
+        if hasattr(cls, "__tablename__") and cls.__tablename__ not in excluded_tables:
             print(f"Auto-generating API for table: {cls.__tablename__}")
             router = create_crud_router(cls, db_dependency)
             app.include_router(router)

@@ -688,66 +688,128 @@ def execute_db_query(db: Session, query: str) -> Dict[str, Any]:
             "error": str(e)
         }
 
-def insert_initial_message(db: Session, thread_id: str, user_message: str):
-    """Inserts the user message and thread ID into the messages table."""
-    # Assuming you have a 'messages' model defined via SQLAlchemy
-    # For now, we use raw SQL execution on the session since we don't have the model definition.
+# ==========================================
+# NEW SCHEMA HELPER FUNCTIONS
+# ==========================================
+
+def create_thread(db: Session, thread_id: str, user_id: str = "default_user", title: str = None):
+    """Creates a new thread in the threads table."""
     current_timestamp = int(datetime.now().timestamp())
     db.execute(
-        text("INSERT INTO messages (thread_id, user_message, status, created_at, updated_at) VALUES (:thread_id, :user_message, :status, :created_at, :updated_at)"),
+        text("""
+            INSERT INTO threads (thread_id, user_id, title, total_tokens, total_cost, created_at, last_active_at, metadata)
+            VALUES (:thread_id, :user_id, :title, 0, 0.0, :created_at, :last_active_at, '{}')
+        """),
         {
-            "thread_id": thread_id, 
-            "user_message": user_message, 
-            "status": "pending",
+            "thread_id": thread_id,
+            "user_id": user_id,
+            "title": title,
             "created_at": current_timestamp,
-            "updated_at": current_timestamp
+            "last_active_at": current_timestamp
         }
     )
     db.commit()
 
-def update_message_status(db: Session, thread_id: str, llm_reply: str, sql_query: str, status: str, render_type: str = None, query_result: list = None):
-    """Updates the message thread with the LLM's response and final status."""
-    # Always save render_type, defaulting to 'table' if not provided (unless explicitly 'none')
-    final_render_type = render_type if render_type else "none"
-    # Serialize query_result to JSON if provided
-    query_result_json = json.dumps(query_result) if query_result is not None else None
-    db.execute(
-        text("UPDATE messages SET llm_reply = :reply, sql_query = :query, status = :status, render_type = :render_type, query_result = :query_result WHERE thread_id = :thread_id"),
-        {"reply": llm_reply, "query": sql_query, "status": status, "render_type": final_render_type, "query_result": query_result_json, "thread_id": thread_id}
+def get_thread_message_count(db: Session, thread_id: str) -> int:
+    """Gets the current message count for a thread to determine next msg_order."""
+    result = db.execute(
+        text("SELECT COUNT(*) as count FROM messages WHERE thread_id = :thread_id"),
+        {"thread_id": thread_id}
     )
-    db.commit()
+    row = result.fetchone()
+    return row[0] if row else 0
 
-def update_message_incremental(db: Session, thread_id: str, llm_reply: str):
-    """Updates the message thread incrementally as tokens stream in."""
-    db.execute(
-        text("UPDATE messages SET llm_reply = :reply, updated_at = strftime('%s', 'now') WHERE thread_id = :thread_id"),
-        {"reply": llm_reply, "thread_id": thread_id}
-    )
-    db.commit()
-
-def update_message_analytics(db: Session, thread_id: str, prompt_tokens: int, completion_tokens: int, total_tokens: int, price: float, model_used: str):
-    """Updates the message with analytics data from OpenRouter."""
+def insert_message(db: Session, message_id: str, thread_id: str, role: str, content: str, msg_order: int, metadata: dict = None):
+    """Inserts a new message into the messages table."""
+    current_timestamp = int(datetime.now().timestamp())
+    metadata_json = json.dumps(metadata) if metadata else "{}"
+    
     db.execute(
         text("""
-            UPDATE messages 
-            SET prompt_tokens = :prompt_tokens, 
-                completion_tokens = :completion_tokens, 
-                total_tokens = :total_tokens, 
-                price = :price, 
-                model_used = :model_used,
-                updated_at = strftime('%s', 'now')
+            INSERT INTO messages (message_id, thread_id, role, content, msg_order, metadata, created_at)
+            VALUES (:message_id, :thread_id, :role, :content, :msg_order, :metadata, :created_at)
+        """),
+        {
+            "message_id": message_id,
+            "thread_id": thread_id,
+            "role": role,
+            "content": content,
+            "msg_order": msg_order,
+            "metadata": metadata_json,
+            "created_at": current_timestamp
+        }
+    )
+    db.commit()
+
+def update_message_content(db: Session, message_id: str, content: str):
+    """Updates the content of a message (for incremental streaming)."""
+    db.execute(
+        text("UPDATE messages SET content = :content WHERE message_id = :message_id"),
+        {"content": content, "message_id": message_id}
+    )
+    db.commit()
+
+def update_message_metadata(db: Session, message_id: str, metadata: dict):
+    """Updates the metadata of a message."""
+    metadata_json = json.dumps(metadata) if metadata else "{}"
+    db.execute(
+        text("UPDATE messages SET metadata = :metadata WHERE message_id = :message_id"),
+        {"metadata": metadata_json, "message_id": message_id}
+    )
+    db.commit()
+
+def update_thread_aggregates(db: Session, thread_id: str, additional_tokens: int = 0, additional_cost: float = 0.0):
+    """Updates thread aggregates (total_tokens, total_cost, last_active_at)."""
+    current_timestamp = int(datetime.now().timestamp())
+    db.execute(
+        text("""
+            UPDATE threads 
+            SET total_tokens = total_tokens + :additional_tokens,
+                total_cost = total_cost + :additional_cost,
+                last_active_at = :last_active_at
             WHERE thread_id = :thread_id
         """),
         {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens,
-            "price": price,
-            "model_used": model_used,
+            "additional_tokens": additional_tokens,
+            "additional_cost": additional_cost,
+            "last_active_at": current_timestamp,
             "thread_id": thread_id
         }
     )
     db.commit()
+
+def insert_initial_message(db: Session, thread_id: str, user_message: str, user_id: str = "default_user"):
+    """Creates a thread and inserts the initial user message."""
+    # Create thread if it doesn't exist
+    thread_exists = db.execute(
+        text("SELECT 1 FROM threads WHERE thread_id = :thread_id"),
+        {"thread_id": thread_id}
+    ).fetchone()
+    
+    if not thread_exists:
+        create_thread(db, thread_id, user_id)
+    
+    # Get next message order
+    msg_order = get_thread_message_count(db, thread_id)
+    
+    # Insert user message
+    message_id = str(uuid.uuid4())
+    insert_message(db, message_id, thread_id, "user", user_message, msg_order)
+    
+    return message_id
+
+# Legacy functions kept for backward compatibility (will be removed after migration)
+def update_message_status(db: Session, thread_id: str, llm_reply: str, sql_query: str, status: str, render_type: str = None, query_result: list = None):
+    """Legacy function - updates are now done via message_id. This is kept for compatibility."""
+    pass
+
+def update_message_incremental(db: Session, thread_id: str, llm_reply: str):
+    """Legacy function - updates are now done via message_id. This is kept for compatibility."""
+    pass
+
+def update_message_analytics(db: Session, thread_id: str, prompt_tokens: int, completion_tokens: int, total_tokens: int, price: float, model_used: str):
+    """Legacy function - updates are now done via message_id and thread aggregates. This is kept for compatibility."""
+    pass
 
 
 
@@ -776,28 +838,13 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
     logger.info(f"[{thread_id}] User message: {user_message[:100]}")
     
     # Database operations are blocking, so we run them in a separate thread.
-    # Check if thread already exists (only if thread_id was provided)
-    if original_thread_id:
-        thread_exists = await asyncio.to_thread(
-            lambda: db.execute(text("SELECT 1 FROM messages WHERE thread_id = :thread_id"), {"thread_id": thread_id}).fetchone() is not None
-        )
-        if thread_exists:
-            # Existing thread - update with new user message (append to conversation)
-            await asyncio.to_thread(
-                lambda: db.execute(
-                    text("UPDATE messages SET user_message = user_message || '\n\n' || :new_message, updated_at = strftime('%s', 'now'), status = 'pending', llm_reply = NULL WHERE thread_id = :thread_id"),
-                    {"new_message": user_message, "thread_id": thread_id}
-                ) or db.commit()
-            )
-            logger.info(f"[{thread_id}] Appended message to existing thread")
-        else:
-            # Thread ID provided but doesn't exist - create it
-            await asyncio.to_thread(insert_initial_message, db, thread_id, user_message)
-            logger.info(f"[{thread_id}] Thread ID provided but not found, created new thread")
-    else:
-        # No thread_id provided - create new thread
-        await asyncio.to_thread(insert_initial_message, db, thread_id, user_message)
-        logger.info(f"[{thread_id}] Initial message inserted into database")
+    # Insert user message and get message_id
+    user_message_id = await asyncio.to_thread(insert_initial_message, db, thread_id, user_message)
+    logger.info(f"[{thread_id}] User message inserted with message_id: {user_message_id}")
+    
+    # Prepare for assistant message
+    assistant_message_id = str(uuid.uuid4())
+    assistant_msg_order = await asyncio.to_thread(get_thread_message_count, db, thread_id)
 
     # Immediately send the thread_id to the client (only if it's a new thread)
     # For existing threads, we don't need to send thread_start since the client already knows the thread_id
@@ -869,6 +916,10 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
             extra_body={"usage": {"include": True}} if hasattr(client.chat.completions.create, '__call__') else {}
         )
         
+        # Insert assistant message placeholder before streaming starts
+        await asyncio.to_thread(insert_message, db, assistant_message_id, thread_id, "assistant", "", assistant_msg_order)
+        logger.info(f"[{thread_id}] Assistant message placeholder inserted with message_id: {assistant_message_id}")
+        
         # Stream tokens and update database incrementally
         logger.info(f"[{thread_id}] Starting to stream tokens...")
         update_counter = 0
@@ -915,11 +966,11 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
                     
                     # OPTIMIZATION: Only update database periodically (not every token!)
                     if update_counter % DB_UPDATE_INTERVAL == 0:
-                        await asyncio.to_thread(update_message_incremental, db, thread_id, accumulated_content)
+                        await asyncio.to_thread(update_message_content, db, assistant_message_id, accumulated_content)
                         logger.debug(f"[{thread_id}] DB update at token {update_counter} (content length: {len(accumulated_content)})")
         
         # Final update with complete content (ensure DB has the full message)
-        await asyncio.to_thread(update_message_incremental, db, thread_id, accumulated_content)
+        await asyncio.to_thread(update_message_content, db, assistant_message_id, accumulated_content)
         logger.info(f"[{thread_id}] Streaming completed. Total content length: {len(accumulated_content)}, tokens: {update_counter}")
         
         # Check last chunk one more time for usage data (OpenRouter often provides it in the final chunk)
@@ -1323,22 +1374,44 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
             model_used = model_name
             logger.info(f"[{thread_id}] Using default model: {model_name}")
         
-        # Update analytics in database (even if usage data is 0, we still want to log the model)
-        # Log the second agent model if it was used
+        # Update message metadata with analytics and update thread aggregates
         final_model_log = model_used or model_name
         if 'second_agent_model_used' in locals() and second_agent_model_used:
             final_model_log = f"{final_model_log} + {second_agent_model_used}"
         
-        await asyncio.to_thread(
-            update_message_analytics, 
-            db, 
-            thread_id, 
-            prompt_tokens, 
-            completion_tokens, 
-            total_tokens, 
-            price, 
-            final_model_log  # Include both models in the log
-        )
+        # Prepare metadata for assistant message
+        message_metadata = {
+            "sql_query": sql_query if 'sql_query' in locals() else None,
+            "render_type": render_type if 'render_type' in locals() else "none",
+            "query_result": db_data if 'db_data' in locals() and db_data else None,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "price": price,
+            "model_used": final_model_log,
+            "status": final_status if 'final_status' in locals() else "completed"
+        }
+        
+        # Update assistant message metadata
+        await asyncio.to_thread(update_message_metadata, db, assistant_message_id, message_metadata)
+        
+        # CRITICAL: Update the message content with the final reply (plain text, not JSON)
+        # The content field should only contain simple text that users see, not JSON or technical data
+        if 'final_reply' in locals() and final_reply:
+            await asyncio.to_thread(update_message_content, db, assistant_message_id, final_reply)
+            logger.info(f"[{thread_id}] Updated assistant message content with final reply (length: {len(final_reply)})")
+        elif 'reply_text' in locals() and reply_text:
+            # Fallback: use first agent's reply if second agent didn't run (clarification case)
+            await asyncio.to_thread(update_message_content, db, assistant_message_id, reply_text)
+            logger.info(f"[{thread_id}] Updated assistant message content with first agent reply")
+        else:
+            # Last resort: set a default message
+            await asyncio.to_thread(update_message_content, db, assistant_message_id, "Response generated successfully.")
+            logger.warning(f"[{thread_id}] No reply text found, set default content")
+        
+        # Update thread aggregates
+        await asyncio.to_thread(update_thread_aggregates, db, thread_id, total_tokens, price)
+        
         logger.info(f"[{thread_id}] Analytics data saved to database - Tokens: {total_tokens}, Price: ${price:.6f}, Model: {final_model_log}")
         
         # --- PHASE 4: Final DB Update & Stream Result ---
@@ -1410,8 +1483,13 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
         error_msg = f"System error during processing: {str(e)}"
         logger.error(f"[{thread_id}] Error in agent_stream_logic: {error_msg}")
         logger.error(f"[{thread_id}] Traceback: {traceback.format_exc()}")
-        # Use synchronous update here as threading might be risky during system failure
-        update_message_status(db, thread_id, error_msg, sql_query, "system_error", None, [])
+        # Try to update assistant message with error if it exists
+        if 'assistant_message_id' in locals():
+            error_metadata = {"status": "system_error", "error": error_msg}
+            try:
+                update_message_metadata(db, assistant_message_id, error_metadata)
+            except:
+                pass  # Ignore errors during error handling
         yield json.dumps({"event": "error", "thread_id": thread_id, "reply": error_msg}) + "\n"
 
 
