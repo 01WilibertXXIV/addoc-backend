@@ -1,6 +1,6 @@
 from typing import Optional
 
-from sqlalchemy import ForeignKey, Index, Integer, REAL, Text, text
+from sqlalchemy import ForeignKey, Index, Integer, REAL, Text, text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):
@@ -59,10 +59,38 @@ class Contacts(Base):
     type_color: Mapped[Optional[str]] = mapped_column(Text)
     industry_colors: Mapped[Optional[str]] = mapped_column(Text)
 
+    contact_lead_sources: Mapped[list['ContactLeadSources']] = relationship('ContactLeadSources', back_populates='contact')
     project_clients: Mapped[list['ProjectClients']] = relationship('ProjectClients', back_populates='contact')
     project_contacts: Mapped[list['ProjectContacts']] = relationship('ProjectContacts', back_populates='contact')
     project_leads: Mapped[list['ProjectLeads']] = relationship('ProjectLeads', back_populates='contact')
     task_contacts: Mapped[list['TaskContacts']] = relationship('TaskContacts', back_populates='contact')
+
+
+class Events(Base):
+    __tablename__ = 'events'
+    __table_args__ = (
+        Index('events_notion_id_unique', 'notion_id', unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    created_time: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_edited_time: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    notion_id: Mapped[Optional[str]] = mapped_column(Text)
+    notion_url: Mapped[Optional[str]] = mapped_column(Text)
+    date_de_diffusion: Mapped[Optional[int]] = mapped_column(Integer)
+    statut: Mapped[Optional[str]] = mapped_column(Text)
+    statut_color: Mapped[Optional[str]] = mapped_column(Text)
+    departement: Mapped[Optional[str]] = mapped_column(Text)
+    departement_color: Mapped[Optional[str]] = mapped_column(Text)
+    plateforme: Mapped[Optional[str]] = mapped_column(Text)
+    plateforme_colors: Mapped[Optional[str]] = mapped_column(Text)
+    pour_qui: Mapped[Optional[str]] = mapped_column(Text)
+    pour_qui_colors: Mapped[Optional[str]] = mapped_column(Text)
+    diffusion_programmee: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('false'))
+    responsable: Mapped[Optional[str]] = mapped_column(Text)
+
+    project_events: Mapped[list['ProjectEvents']] = relationship('ProjectEvents', back_populates='event')
 
 
 class Files(Base):
@@ -71,25 +99,20 @@ class Files(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     size: Mapped[Optional[int]] = mapped_column(Integer)
-    created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('\'"2025-12-01T09:29:05.288Z"\''))
+    created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('\'"2025-12-02T02:44:42.575Z"\''))
 
 
-class Messages(Base):
-    __tablename__ = 'messages'
+class LeadSources(Base):
+    __tablename__ = 'lead_sources'
 
-    thread_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    user_message: Mapped[Optional[str]] = mapped_column(Text)
-    llm_reply: Mapped[Optional[str]] = mapped_column(Text)
-    sql_query: Mapped[Optional[str]] = mapped_column(Text)
-    status: Mapped[Optional[str]] = mapped_column(Text)
-    created_at: Mapped[Optional[int]] = mapped_column(Integer)
-    updated_at: Mapped[Optional[int]] = mapped_column(Integer)
-    prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer)
-    completion_tokens: Mapped[Optional[int]] = mapped_column(Integer)
-    total_tokens: Mapped[Optional[int]] = mapped_column(Integer)
-    price: Mapped[Optional[float]] = mapped_column(REAL)
-    model_used: Mapped[Optional[str]] = mapped_column(Text)
-    render_type: Mapped[Optional[str]] = mapped_column(Text)  # View type: 'table' | 'timeline' | 'card' | etc.
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    color: Mapped[Optional[str]] = mapped_column(Text)
+    description: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('unixepoch()'))
+
+    contact_lead_sources: Mapped[list['ContactLeadSources']] = relationship('ContactLeadSources', back_populates='lead_source')
+    project_lead_sources: Mapped[list['ProjectLeadSources']] = relationship('ProjectLeadSources', back_populates='lead_source')
 
 
 class Notes(Base):
@@ -185,6 +208,7 @@ class Projects(Base):
     project_events: Mapped[list['ProjectEvents']] = relationship('ProjectEvents', back_populates='project')
     project_hierarchy: Mapped[list['ProjectHierarchy']] = relationship('ProjectHierarchy', foreign_keys='[ProjectHierarchy.child_project_id]', back_populates='child_project')
     project_hierarchy_: Mapped[list['ProjectHierarchy']] = relationship('ProjectHierarchy', foreign_keys='[ProjectHierarchy.parent_project_id]', back_populates='parent_project')
+    project_lead_sources: Mapped[list['ProjectLeadSources']] = relationship('ProjectLeadSources', back_populates='project')
     project_leads: Mapped[list['ProjectLeads']] = relationship('ProjectLeads', back_populates='project')
     project_notes: Mapped[list['ProjectNotes']] = relationship('ProjectNotes', back_populates='project')
     project_reservations: Mapped[list['ProjectReservations']] = relationship('ProjectReservations', back_populates='project')
@@ -315,6 +339,9 @@ class User(Base):
     emailVerified: Mapped[Optional[int]] = mapped_column(Integer)
     image: Mapped[Optional[str]] = mapped_column(Text)
     notion_id: Mapped[Optional[str]] = mapped_column(Text)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('0'))
+    total_price: Mapped[Optional[float]] = mapped_column(REAL, server_default=text('0'))
+    last_token_update: Mapped[Optional[int]] = mapped_column(Integer)
 
     account: Mapped[list['Account']] = relationship('Account', back_populates='user')
     layout_templates: Mapped[list['LayoutTemplates']] = relationship('LayoutTemplates', back_populates='user')
@@ -346,6 +373,17 @@ class Account(Base):
     user: Mapped['User'] = relationship('User', back_populates='account')
 
 
+class ContactLeadSources(Base):
+    __tablename__ = 'contact_lead_sources'
+
+    contact_id: Mapped[str] = mapped_column(ForeignKey('contacts.notion_id'), primary_key=True)
+    lead_source_id: Mapped[str] = mapped_column(ForeignKey('lead_sources.id'), primary_key=True)
+    created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('unixepoch()'))
+
+    contact: Mapped['Contacts'] = relationship('Contacts', back_populates='contact_lead_sources')
+    lead_source: Mapped['LeadSources'] = relationship('LeadSources', back_populates='contact_lead_sources')
+
+
 class LayoutTemplates(Base):
     __tablename__ = 'layout_templates'
 
@@ -357,6 +395,28 @@ class LayoutTemplates(Base):
     created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('unixepoch()'))
 
     user: Mapped['User'] = relationship('User', back_populates='layout_templates')
+
+
+class Messages(Base):
+    __tablename__ = 'messages'
+
+    thread_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[Optional[str]] = mapped_column(ForeignKey('user.id'))
+    user_message: Mapped[Optional[str]] = mapped_column(Text)
+    llm_reply: Mapped[Optional[str]] = mapped_column(Text)
+    sql_query: Mapped[Optional[str]] = mapped_column(Text)
+    status: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[Optional[int]] = mapped_column(Integer)
+    updated_at: Mapped[Optional[int]] = mapped_column(Integer)
+    prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer)
+    completion_tokens: Mapped[Optional[int]] = mapped_column(Integer)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer)
+    price: Mapped[Optional[float]] = mapped_column(REAL)
+    model_used: Mapped[Optional[str]] = mapped_column(Text)
+    render_type: Mapped[Optional[str]] = mapped_column(Text)
+    query_result: Mapped[Optional[str]] = mapped_column(Text)
+
+    user: Mapped[Optional['User']] = relationship('User', back_populates='messages')
 
 
 class ProjectActivityTypes(Base):
@@ -396,9 +456,10 @@ class ProjectEvents(Base):
     __tablename__ = 'project_events'
 
     project_id: Mapped[str] = mapped_column(ForeignKey('projects.id'), primary_key=True)
-    event_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    event_id: Mapped[str] = mapped_column(ForeignKey('events.id'), primary_key=True)
     created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('unixepoch()'))
 
+    event: Mapped['Events'] = relationship('Events', back_populates='project_events')
     project: Mapped['Projects'] = relationship('Projects', back_populates='project_events')
 
 
@@ -411,6 +472,17 @@ class ProjectHierarchy(Base):
 
     child_project: Mapped['Projects'] = relationship('Projects', foreign_keys=[child_project_id], back_populates='project_hierarchy')
     parent_project: Mapped['Projects'] = relationship('Projects', foreign_keys=[parent_project_id], back_populates='project_hierarchy_')
+
+
+class ProjectLeadSources(Base):
+    __tablename__ = 'project_lead_sources'
+
+    project_id: Mapped[str] = mapped_column(ForeignKey('projects.id'), primary_key=True)
+    lead_source_id: Mapped[str] = mapped_column(ForeignKey('lead_sources.id'), primary_key=True)
+    created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('unixepoch()'))
+
+    lead_source: Mapped['LeadSources'] = relationship('LeadSources', back_populates='project_lead_sources')
+    project: Mapped['Projects'] = relationship('Projects', back_populates='project_lead_sources')
 
 
 class ProjectLeads(Base):
@@ -591,8 +663,8 @@ class UserMessages(Base):
     conversation_id: Mapped[Optional[str]] = mapped_column(Text)
     read: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('false'))
     read_at: Mapped[Optional[int]] = mapped_column(Integer)
-    created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('\'"2025-12-01T09:29:05.296Z"\''))
-    updated_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('\'"2025-12-01T09:29:05.296Z"\''))
+    created_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('\'"2025-12-02T02:44:42.586Z"\''))
+    updated_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('\'"2025-12-02T02:44:42.586Z"\''))
     deleted_at: Mapped[Optional[int]] = mapped_column(Integer)
 
     receiver: Mapped[Optional['User']] = relationship('User', foreign_keys=[receiver_id], back_populates='user_messages')
@@ -642,4 +714,3 @@ class Workspaces(Base):
     updated_at: Mapped[Optional[int]] = mapped_column(Integer, server_default=text('unixepoch()'))
 
     view_state: Mapped[Optional['ViewStates']] = relationship('ViewStates', back_populates='workspaces')
-

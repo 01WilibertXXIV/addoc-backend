@@ -198,7 +198,7 @@ Output strict JSON format ONLY:
 {
     "query": "SQL QUERY HERE OR EMPTY STRING",
     "reply": "ONLY use this field for clarification requests when the query is empty. Do NOT use it for conversational responses.",
-    "render": "table" | "timeline" | "card" | "list" | "content" | "kanban" | "gantt" | "calendar" | "none"
+    "render": "table" | "timeline" | "card" | "list" | "content" | "kanban" | "gantt" | "calendar" | "pie" | "bar" | "bar-horizontal" | "line" | "area" | "scatter" | "none"
 }
 
 Rules:
@@ -206,8 +206,18 @@ Rules:
 - Only use "reply" if you need to ask the user for clarification (e.g., "Which year are you interested in?")
 - The second agent will handle all user-facing responses based on query results
 
-The "render" field indicates the recommended view type for displaying the data:
-- "table": Default for structured data with multiple columns
+The "render" field indicates the recommended view type for displaying the data. Choose the BEST visualization type based on the data structure:
+
+**Chart Types (for numeric data):**
+- "pie": Use for 2-5 categories with numeric values showing proportions (e.g., "Show me projects by status", "Budget breakdown by department")
+- "bar": Use for comparing numeric values across categories (vertical bars, best for 2-10 categories)
+- "bar-horizontal": Use for comparing many categories (horizontal bars, best for 5+ categories or long labels)
+- "line": Use for time series data showing trends over time (date/timestamp + numeric value)
+- "area": Use for time series data showing cumulative trends (like line but filled)
+- "scatter": Use when you have 2 numeric columns showing correlation/relationship (e.g., budget vs hours)
+
+**Data View Types:**
+- "table": Default for structured data with multiple columns, or when no chart is appropriate
 - "timeline": For data with date/timestamp fields showing chronological events
 - "card": For records with rich content
 - "list": For simple records
@@ -215,7 +225,17 @@ The "render" field indicates the recommended view type for displaying the data:
 - "kanban": For data with status fields representing tasks/states
 - "gantt": For data with start and end dates
 - "calendar": For date-based data
-- "none": Use this when the data is only needed to generate a written summary/answer, and the table visualization is not needed. The data will be used by the second agent to formulate a response, but no table will be displayed to the user.
+- "none": Use this when the data is only needed to generate a written summary/answer, and no visualization is needed
+
+**Visualization Selection Guidelines:**
+1. **Pie charts**: Perfect for 2-5 categories showing proportions/breakdowns (e.g., "projects by status", "refusés vs acceptés", "3 departments breakdown"). When user asks for "breakdown", "distribution", or "by X", strongly consider pie chart if 2-5 results.
+2. **Bar charts**: Best for comparing values across categories (e.g., "projects by team", "budget by month")
+3. **Horizontal bars**: Use when you have many categories or long category names
+4. **Line/Area charts**: Essential for time series (e.g., "projects over time", "budget trends")
+5. **Scatter plots**: Great for showing relationships between two numeric variables
+6. **Tables**: Use when data has many columns, mixed types, or when detailed comparison is needed
+
+**Priority**: Always prefer charts over tables when the data structure supports it. Charts are more engaging and easier to understand at a glance.
 
 Rules:
 1. If no data is needed, leave "query" empty.
@@ -685,13 +705,15 @@ def insert_initial_message(db: Session, thread_id: str, user_message: str):
     )
     db.commit()
 
-def update_message_status(db: Session, thread_id: str, llm_reply: str, sql_query: str, status: str, render_type: str = None):
+def update_message_status(db: Session, thread_id: str, llm_reply: str, sql_query: str, status: str, render_type: str = None, query_result: list = None):
     """Updates the message thread with the LLM's response and final status."""
     # Always save render_type, defaulting to 'table' if not provided (unless explicitly 'none')
-    final_render_type = render_type if render_type else "table"
+    final_render_type = render_type if render_type else "none"
+    # Serialize query_result to JSON if provided
+    query_result_json = json.dumps(query_result) if query_result is not None else None
     db.execute(
-        text("UPDATE messages SET llm_reply = :reply, sql_query = :query, status = :status, render_type = :render_type WHERE thread_id = :thread_id"),
-        {"reply": llm_reply, "query": sql_query, "status": status, "render_type": final_render_type, "thread_id": thread_id}
+        text("UPDATE messages SET llm_reply = :reply, sql_query = :query, status = :status, render_type = :render_type, query_result = :query_result WHERE thread_id = :thread_id"),
+        {"reply": llm_reply, "query": sql_query, "status": status, "render_type": final_render_type, "query_result": query_result_json, "thread_id": thread_id}
     )
     db.commit()
 
@@ -923,7 +945,7 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
             
             sql_query = llm_data.get("query", "").strip()
             reply_text = llm_data.get("reply", "")
-            render_type = llm_data.get("render", "table")  # Extract render_type from first agent
+            render_type = llm_data.get("render", "none")  # Extract render_type from first agent, default to "none" if not provided
             logger.info(f"[{thread_id}] Extracted sql_query length: {len(sql_query)}, reply_text length: {len(reply_text)}, render_type: {render_type}")
         except json.JSONDecodeError as json_err:
             logger.error(f"[{thread_id}] JSON decode error: {json_err}")
@@ -939,7 +961,7 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
             # Set error state but don't raise - we'll send error response to client
             sql_query = ""
             reply_text = ""  # Will be set by second agent to inform user
-            render_type = "table"  # Default
+            render_type = "none"  # Default - no data to display on error
             final_status = "error"
             db_error = f"JSON parsing error: {str(json_err)}"
             db_data = None
@@ -995,7 +1017,7 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
         # --- PHASE 2.5: Second Agent - Formulate Final Response ---
         # Initialize defaults (render_type already extracted from first agent or set to default)
         if 'render_type' not in locals():
-            render_type = "table"  # Default fallback
+            render_type = "none"  # Default fallback - let LLM decide or use "none"
         
         # Second agent is called in these cases:
         # 1. Query was executed (has sources) - even if 0 rows
@@ -1324,7 +1346,7 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
             logger.error(f"[{thread_id}] Error occurred: {db_error}")
             # Use the second agent's friendly reply if available, otherwise fall back to a generic message
             error_reply = final_reply if final_reply else f"I encountered an issue while processing your request. The error was: {db_error}"
-            await asyncio.to_thread(update_message_status, db, thread_id, error_reply, sql_query, "error", render_type)
+            await asyncio.to_thread(update_message_status, db, thread_id, error_reply, sql_query, "error", render_type, [])
             # Send as 'result' event (not 'error') so it displays nicely in chat
             yield json.dumps({
                 "event": "result", 
@@ -1336,7 +1358,7 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
             }) + "\n"
         else:
             logger.info(f"[{thread_id}] Successfully completing request")
-            await asyncio.to_thread(update_message_status, db, thread_id, final_reply, sql_query, final_status, render_type)
+            await asyncio.to_thread(update_message_status, db, thread_id, final_reply, sql_query, final_status, render_type, db_data)
             
             # Send the final 'completed' event
             final_response = {
@@ -1389,7 +1411,7 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
         logger.error(f"[{thread_id}] Error in agent_stream_logic: {error_msg}")
         logger.error(f"[{thread_id}] Traceback: {traceback.format_exc()}")
         # Use synchronous update here as threading might be risky during system failure
-        update_message_status(db, thread_id, error_msg, sql_query, "system_error")
+        update_message_status(db, thread_id, error_msg, sql_query, "system_error", None, [])
         yield json.dumps({"event": "error", "thread_id": thread_id, "reply": error_msg}) + "\n"
 
 
