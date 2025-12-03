@@ -26,6 +26,7 @@ from models import Contacts
 from schemas import ContactResponse
 from auto_api import auto_register_routes
 import models
+from json_utils import safe_json_dumps  # Import helper
 
 load_dotenv()
 
@@ -421,6 +422,7 @@ WHERE last_edited_time >= (strftime('%s', date('now', '-7 days')));
    - **BAD:** "I will query the database..." or "Je vais générer un graphique..."
    - **GOOD:** (No text, just the tool call)
    - If you need data, call the tool IMMEDIATELY without any introductory text.
+   - **NEVER** say "Je vais d'abord identifier..." or "Je vais générer...". Just CALL THE TOOL.
 
 5. **CRITICAL: CTE (WITH clauses) COMPLETION** - If you use a WITH clause (Common Table Expression), you MUST follow it with a SELECT statement that uses the CTE. A CTE by itself is incomplete and will fail.
    - CORRECT: `WITH cte AS (SELECT ... FROM ...) SELECT * FROM cte, 'projects' AS source_table`
@@ -1462,6 +1464,11 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
 
         # Case 1: Tool was called and query was executed - call the SAME agent again with results
         if sql_query and not db_error:
+            # Force render_type to none if no data, to prevent frontend issues with empty charts/tables
+            if not db_data:
+                render_type = "none"
+                logger.info(f"[{thread_id}] No data returned, forcing render_type='none'")
+                
             # Ensure db_sources is set (extract from query if not already set)
             if not db_sources:
                 db_sources = extract_tables(sql_query)
@@ -1499,6 +1506,21 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
                 # This follows the standard tool calling pattern: agent -> tool -> agent with results
                 # Include conversation history for context
                 followup_messages = [{"role": "system", "content": formatted_system_prompt}]
+                
+                # Add a specific instruction for the followup to prevent hallucinated retries
+                followup_messages.append({
+                    "role": "system", 
+                    "content": """
+CRITICAL INSTRUCTION FOR TOOL RESULTS ANALYSIS:
+1. You have just received the results of your database query.
+2. If data was found (rows > 0), summarize it and answer the user's question.
+3. If NO data was found (0 rows), do NOT say "I will try again" or "I will retry". You CANNOT execute another query in this turn. 
+   - Instead, clearly state that no data was found matching the criteria.
+   - Suggest how the user might rephrase their request (e.g. "Try a different project name" or "Check the date range").
+   - Do NOT apologize excessively. Just state the facts.
+"""
+                })
+                
                 followup_messages.extend(conversation_history)  # Add conversation history
                 followup_messages.append({"role": "user", "content": user_message})  # Add current user message
                 # Use the last tool call ID (most recent one if multiple)
@@ -1786,7 +1808,7 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
                 logger.info(f"[{thread_id}] First data row sample: {json.dumps({k: str(v)[:50] for k, v in list(db_data[0].items())[:5]}, indent=2)}")
             logger.info(f"[{thread_id}] ==============================================")
 
-            yield json.dumps(final_response) + "\n"
+            yield safe_json_dumps(final_response) + "\n"
             logger.info(f"[{thread_id}] Final response sent to client")
             
     except Exception as e:
