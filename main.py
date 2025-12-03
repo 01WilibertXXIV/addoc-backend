@@ -464,6 +464,15 @@ When a user requests a visualization (chart, graph, comparison), you MUST return
 
 **Never** aggregate data into a single row if the user wants to "see", "visualize", "chart", or "compare" items. Charts need multiple data points.
 
+**CRITICAL: RESPONSE CONTENT WHEN VISUALIZING DATA**
+If the user's request results in a visualization (chart, graph, table):
+1. **DO NOT** list the raw data points in your text response. The user can see them in the chart/table.
+2. **DO NOT** provide a bulleted list of every item returned unless explicitly asked.
+3. **DO** provide a high-level summary, trends, or key insights (e.g., "Total of 15 projects found, mostly in 'In Progress' status.").
+4. **DO** mention specific outliers or interesting values if relevant.
+5. **Keep your text response concise** (under 3-4 sentences) when data is presented visually. Focus on ANALYSIS, not repetition.
+6. **DO NOT** describe the chart itself or the visualization type (e.g., do NOT say "I created a bar chart", "This is a grouped bar graph", "The graph shows..."). Just dive straight into the insights/analysis.
+
 Remember: The second agent will handle all user-facing conversational responses based on query results. Your job is to decide whether to query the database or respond directly for clarification.
 """
 
