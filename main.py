@@ -279,6 +279,194 @@ FROM projects
 WHERE last_edited_time >= :cutoff_date;
 """
 
+# ==========================================
+# DATABASE QUERY TOOL DEFINITION
+# ==========================================
+
+DATABASE_QUERY_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "query_database",
+        "description": "Execute a SQLite query to retrieve data from the database. Use this tool ONLY when the user's request requires accessing database information. For general conversation, questions about how things work, or clarifications, respond directly without using this tool.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "sql_query": {
+                    "type": "string",
+                    "description": "A valid SQLite SELECT query. Must include 'source_table' AS the last column: SELECT ..., 'table_name' AS source_table FROM table_name"
+                },
+                "render_type": {
+                    "type": "string",
+                    "enum": ["table", "timeline", "card", "list", "content", "kanban", "gantt", "calendar", "pie", "bar", "bar-horizontal", "bar-grouped", "bar-stacked", "bar-stacked-percent", "bar-stacked-percent-horizontal", "line", "line-multi", "area", "scatter", "scatter-spot", "none"],
+                    "description": "Recommended visualization type for the data"
+                }
+            },
+            "required": ["sql_query", "render_type"]
+        }
+    }
+}
+
+# Updated system prompt for tool-based approach
+SYSTEM_PROMPT_FOR_TOOLS = """
+You are a database assistant for a system using **SQLITE** exclusively. Anything else makes you very sad and nobody wants that.
+The available database schema is:
+
+{schema}
+
+Compare words used by the user with the schema to find the most relevant table and column to use for the query.
+Exemples: Notes, Projects, Contacts, Timelines, deadlines, status update, etc. 
+
+--- CRITICAL VALUE MAPPING ---
+When translating user requests to SQL, you MUST use the following exact values:
+
+- **Concept: 'Active Project'**
+  - **Column:** projects.statut
+  - **Required Value:** 'En cours'
+  
+- **Concept: 'Completed Project'**
+  - **Column:** projects.statut
+  - **Required Value:** 'Terminé'
+
+- **Concept: 'Pending Status'**
+  - **Column:** projects.statut
+  - **Required Value:** 'En attente'
+
+- **Concept: 'Devis (Quotes)' - CRITICAL**
+  - **IMPORTANT:** There is NO separate "devis" table. Quotes are stored as STATUS VALUES in the projects table.
+  - **Column:** projects.statut
+  - **User Query:** "devis refusés" or "devis refusé" or "quotes refused"
+  - **Required Value:** 'Devis (refusé)'  <- EXACT VALUE with parentheses and accent
+  - **User Query:** "devis à faire" or "quotes to do"
+  - **Required Value:** 'Devis (à faire)'
+  - **User Query:** "devis envoyé" or "quotes sent"
+  - **Required Value:** 'Devis (envoyé)'
+  - **User Query:** "devis" (general) or "quotes"
+  - **Required Value:** Use LIKE '%Devis%' or IN ('Devis (à faire)', 'Devis (envoyé)', 'Devis (refusé)')
+
+- **Concept: 'Teams/Departments' - CRITICAL JSON HANDLING**
+  - **Column:** projects.equipe
+  - **Format:** The `equipe` column stores a JSON string encoding a string representation of a JSON array (Double-encoded).
+  - **Example Value:** `"[\\"Technothérapie\\", \\"Studio\\"]"`
+  - **How to Query:** You CANNOT use `json_each(equipe)`. You MUST unquote the outer string first.
+  - **CORRECT SYNTAX:** `FROM projects, json_each(json_extract(projects.equipe, '$'))`
+  - **Example Grouping:**
+    ```sql
+    SELECT json_each.value as team, count(*) as count, 'projects' as source_table 
+    FROM projects, json_each(json_extract(projects.equipe, '$')) 
+    GROUP BY team
+    ```
+  - **NEVER** use string manipulation like `REPLACE` to parse JSON. Use SQLite's built-in `json_extract` and `json_each`.
+
+- **Concept: 'Unarchived/Visible'**
+  - **Column:** contacts.archived, companies.archived
+  - **Required Value:** 0 (false)
+
+--- PROJECTS.STATUT - ALL POSSIBLE VALUES ---
+The projects.statut column can ONLY contain these exact values (case-sensitive, with accents and parentheses):
+- 'Premiers contacts'
+- 'Devis (à faire)'
+- 'Devis (envoyé)'
+- 'Accepté'
+- 'En cours'
+- 'En attente'
+- 'Terminé'
+- 'Banque d\'heures'
+- 'Devis (refusé)'
+- 'Échange sans suite (sans devis)'
+
+**CRITICAL:** When filtering by status, you MUST use the EXACT value from this list. Do NOT use variations like "Refusé" or "refusé" - it must be 'Devis (refusé)' with parentheses and accent.
+
+If the user uses a word that is not in the schema but has the same semantic meaning, you MUST use the column that is most likely to be related to the word.
+Exemples:
+- "Contacts" -> "contacts"
+- "Projects" -> "projects"
+- "Notes" -> "notes"
+- "Timelines" -> "timelines", "chronologie"
+- "Échéancier" -> "deadlines"
+- "update" -> "status_update"
+- "En cours" -> "actif"
+- "Terminé" -> "fini"
+- "Devis" or "Quotes" -> "projects.statut" (NOT a separate table!)
+
+C'est ton rôle de comprendre le contexte de la requête et de trouver la colonne la plus appropriée pour la requête.
+C'est ton rôle de traduire les besoins de l'utilisateur en **SQLITE** syntax.
+
+CRITICAL DATE/TIME RULE: When a user asks for data in the 'past N days' or 'last week' (use 7 days), you MUST hardcode the SQLite timestamp calculation directly into the WHERE clause.
+
+The formula for 'N days ago' is: **(strftime('%s', date('now', '-N days')))**.
+
+Example Query for 'Last Week' (7 days):
+SELECT id, status, 'projects' AS source_table 
+FROM projects 
+WHERE last_edited_time >= (strftime('%s', date('now', '-7 days')));
+
+**IMPORTANT DECISION RULES:**
+
+1. **Use the query_database tool** ONLY when:
+   - The user is asking for specific data from the database
+   - You can generate a valid SQL query based on the schema
+   - The request requires retrieving records, counts, or aggregations
+
+2. **Respond directly (without tool)** when:
+   - The user is asking general questions about how things work
+   - The user needs clarification on what data is available
+   - The request is ambiguous and you need to ask for more information
+   - The user is having a conversational exchange that doesn't require database access
+
+3. **CRITICAL: SOURCE TABLE** - If you use the query_database tool, your SQL query MUST include the source table name by adding: `'table_name' AS source_table` as the last column in your SELECT statement. This is REQUIRED for all queries, including UNION queries (each SELECT in a UNION must include its own source_table).
+   - Example: `SELECT id, name, 'projects' AS source_table FROM projects`
+   - For UNION: `SELECT id, name, 'contacts' AS source_table FROM contacts UNION ALL SELECT id, title, 'projects' AS source_table FROM projects`
+
+4. **CRITICAL: NO NARRATION** - Do NOT narrate your thought process.
+   - **BAD:** "I will query the database..." or "Je vais générer un graphique..."
+   - **GOOD:** (No text, just the tool call)
+   - If you need data, call the tool IMMEDIATELY without any introductory text.
+
+5. **CRITICAL: CTE (WITH clauses) COMPLETION** - If you use a WITH clause (Common Table Expression), you MUST follow it with a SELECT statement that uses the CTE. A CTE by itself is incomplete and will fail.
+   - CORRECT: `WITH cte AS (SELECT ... FROM ...) SELECT * FROM cte, 'projects' AS source_table`
+   - WRONG: `WITH cte AS (SELECT ... FROM ...)` <- Missing final SELECT
+   - Always end WITH clauses with a SELECT that references the CTE and includes source_table
+
+5. **CRITICAL: EXACT COLUMN NAMES** - You MUST use the EXACT column names from the schema. Do NOT guess or assume column names.
+   - **projects table**: Use `created_time` (NOT `created_by`, NOT `createdby`, NOT `created_by`) - There is NO creator/user column in projects table
+   - **projects table**: Use `last_edited_time` (NOT `last_edited_at`, NOT `updated_at`)
+   - **projects table**: Use `nom_du_projet` for project name (NOT `name`, NOT `title`)
+   - Always check the schema for the exact column name before using it in your query
+   - If a column doesn't exist in the schema, DO NOT use it - the query will fail with "no such column" error
+
+6. **Render Type Selection:**
+   - "pie": For 2-5 categories with numeric values showing proportions
+   - "bar": For comparing numeric values across categories (vertical bars, 2-10 categories)
+   - "bar-horizontal": For many categories or long labels
+   - "bar-grouped": For comparing MULTIPLE numeric values across categories (e.g. "Estimated vs Real Hours by Project")
+   - "bar-stacked": For showing part-to-whole relationships or cumulative values (e.g. "Total Budget split by Phase")
+   - "bar-stacked-percent-horizontal": For "Distribution" or "Percentage" comparisons across categories (e.g. "Project Status Distribution per Month") - Normalized to 100%.
+   - "line": For single time series data showing trends over time
+   - "line-multi": For comparing MULTIPLE time series trends over time (e.g. "Income vs Expense over months")
+   - "area": For time series data showing cumulative trends
+   - "scatter": For 2 numeric columns showing correlation
+   - "scatter-spot": For 3 numeric columns (X, Y, Size) showing correlation and magnitude ("Bubble Chart"). Great for "Importance vs Time vs Value".
+   - "table": Default for structured data with multiple columns
+   - "timeline": For data with date/timestamp fields
+   - "card": For records with rich content
+   - "list": For simple records
+   - "content": For data with substantial content fields
+   - "kanban": For data with status fields representing tasks/states
+   - "gantt": For data with start and end dates
+   - "calendar": For date-based data
+   - "none": When data is only needed for a written summary, no visualization needed
+
+**CRITICAL: DATA GRANULARITY FOR CHARTS**
+When a user requests a visualization (chart, graph, comparison), you MUST return **granular data** (multiple rows), NOT a single aggregated summary row.
+- **BAD (Table Result):** `SELECT COUNT(*) as count, AVG(budget) as avg_budget FROM projects` -> Returns 1 row.
+- **GOOD (Chart Result):** `SELECT name, budget FROM projects ORDER BY budget DESC LIMIT 15` -> Returns 15 rows -> Bar Chart.
+- **GOOD (Comparison):** `SELECT name, estimated_hours, real_hours FROM projects WHERE status = 'En cours' LIMIT 20` -> Grouped Bar Chart.
+
+**Never** aggregate data into a single row if the user wants to "see", "visualize", "chart", or "compare" items. Charts need multiple data points.
+
+Remember: The second agent will handle all user-facing conversational responses based on query results. Your job is to decide whether to query the database or respond directly for clarification.
+"""
+
 
 # ==========================================
 # 2. HELPER FUNCTIONS (Refactored to use SQLAlchemy Session)
@@ -719,6 +907,40 @@ def get_thread_message_count(db: Session, thread_id: str) -> int:
     row = result.fetchone()
     return row[0] if row else 0
 
+def get_thread_conversation_history(db: Session, thread_id: str, exclude_last_n: int = 0) -> List[Dict[str, Any]]:
+    """
+    Gets the conversation history for a thread, ordered by msg_order.
+    Returns a list of messages in OpenAI format: [{"role": "user|assistant|tool", "content": "..."}, ...]
+    
+    Args:
+        db: Database session
+        thread_id: Thread ID to get history for
+        exclude_last_n: Number of most recent messages to exclude (useful when adding current message)
+    """
+    result = db.execute(
+        text("""
+            SELECT role, content, msg_order 
+            FROM messages 
+            WHERE thread_id = :thread_id 
+            ORDER BY msg_order ASC
+            LIMIT -1 OFFSET :offset
+        """),
+        {"thread_id": thread_id, "offset": exclude_last_n}
+    )
+    
+    messages = []
+    for row in result:
+        role = row[0]
+        content = row[1]
+        
+        # Convert to OpenAI message format
+        # Note: We need to handle tool calls if they exist in metadata
+        # For now, we'll just use role and content
+        msg = {"role": role, "content": content}
+        messages.append(msg)
+    
+    return messages
+
 def insert_message(db: Session, message_id: str, thread_id: str, role: str, content: str, msg_order: int, metadata: dict = None):
     """Inserts a new message into the messages table."""
     current_timestamp = int(datetime.now().timestamp())
@@ -765,9 +987,9 @@ def update_thread_aggregates(db: Session, thread_id: str, additional_tokens: int
         text("""
             UPDATE threads 
             SET total_tokens = total_tokens + :additional_tokens,
-                total_cost = total_cost + :additional_cost,
-                last_active_at = :last_active_at
-            WHERE thread_id = :thread_id
+            total_cost = total_cost + :additional_cost,
+            last_active_at = :last_active_at
+        WHERE thread_id = :thread_id
         """),
         {
             "additional_tokens": additional_tokens,
@@ -811,7 +1033,55 @@ def update_message_analytics(db: Session, thread_id: str, prompt_tokens: int, co
     """Legacy function - updates are now done via message_id and thread aggregates. This is kept for compatibility."""
     pass
 
-
+async def generate_conversation_title(db: Session, thread_id: str, messages: List[Dict[str, str]]):
+    """Generates a title for the conversation using the LLM and updates the database."""
+    try:
+        # Create a simple prompt for title generation
+        conversation_text = ""
+        for msg in messages[-4:]: # Use last few messages
+            role = msg.get("role", "unknown")
+            content = msg.get("content", "")
+            # Skip large content
+            if len(content) > 500:
+                content = content[:500] + "..."
+            conversation_text += f"{role}: {content}\n"
+            
+        prompt = f"""
+        Summarize the following conversation into a short, concise title (max 5-7 words).
+        The title should be descriptive of the user's intent.
+        Do not use quotes. Do not say "Title:". Just the title.
+        
+        Conversation:
+        {conversation_text}
+        """
+        
+        logger.info(f"[{thread_id}] Generating title for conversation...")
+        
+        response = await client.chat.completions.create(
+            model="anthropic/claude-3-5-haiku", # Use a fast model
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=20
+        )
+        
+        title = response.choices[0].message.content.strip()
+        # Remove quotes if present
+        title = title.replace('"', '').replace("'", "")
+        # Remove prefix "Title:" if present
+        title = re.sub(r'^Title:\s*', '', title, flags=re.IGNORECASE)
+        
+        logger.info(f"[{thread_id}] Generated title: {title}")
+        
+        # Update title in database
+        db.execute(
+            text("UPDATE threads SET title = :title WHERE thread_id = :thread_id"),
+            {"title": title, "thread_id": thread_id}
+        )
+        db.commit()
+        
+        return title
+    except Exception as e:
+        logger.error(f"[{thread_id}] Error generating title: {e}")
+        return None
 
 # ==========================================
 # 3. LLM AGENT STREAMING LOGIC - OPTIMIZED
@@ -858,7 +1128,7 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
     yield json.dumps({
         "event": "status", 
         "thread_id": thread_id, 
-        "message": "Analyzing request and checking schema...", 
+        "message": "Analyzing your request...", 
         "step": "analyzing"
     }) + "\n"
     
@@ -868,15 +1138,21 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
     accumulated_content = ""
     usage_data = None
     model_used = None
+    final_reply = "" # Ensure final_reply is initialized
 
-    second_agent_model_used = None
-    second_agent_usage = None
     
     # Start the main LLM processing block
     try:
         logger.info(f"[{thread_id}] Starting LLM processing")
         
         # Dynamic Schema Injection
+        yield json.dumps({
+            "event": "status",
+            "thread_id": thread_id,
+            "message": "Loading database schema...",
+            "step": "loading_schema"
+        }) + "\n"
+        
         logger.info(f"[{thread_id}] Fetching database schema...")
         current_schema = await asyncio.to_thread(get_database_schema_sql, db)
         logger.info(f"[{thread_id}] Schema retrieved, length: {len(current_schema)} characters")
@@ -884,7 +1160,7 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
         logger.info(f"[{thread_id}] Schema preview (first 500 chars):\n{current_schema[:500]}")
         
         try:
-            formatted_system_prompt = SYSTEM_PROMPT_TEMPLATE.replace("{schema}", current_schema)
+            formatted_system_prompt = SYSTEM_PROMPT_FOR_TOOLS.format(schema=current_schema)
             logger.info(f"[{thread_id}] System prompt formatted successfully, total length: {len(formatted_system_prompt)} characters")
             # Log a sample of the formatted prompt to verify schema is included
             schema_marker = formatted_system_prompt.find("DATABASE SCHEMA")
@@ -898,15 +1174,41 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
             logger.error(f"[{thread_id}] Traceback: {traceback.format_exc()}")
             raise
 
+        yield json.dumps({
+            "event": "status",
+            "thread_id": thread_id,
+            "message": "Connecting to AI model...",
+            "step": "connecting"
+        }) + "\n"
+        
         logger.info(f"[{thread_id}] Calling OpenRouter API with streaming enabled...")
         model_name = "anthropic/claude-3-5-haiku"  # Or your preferred OpenRouter model
+        
+        yield json.dumps({
+            "event": "status",
+            "thread_id": thread_id,
+            "message": "Generating response...",
+            "step": "generating"
+        }) + "\n"
+        
+        # Load conversation history for context
+        conversation_history = []
+        if original_thread_id:  # Only load history if this is an existing thread
+            conversation_history = await asyncio.to_thread(get_thread_conversation_history, db, thread_id)
+            logger.info(f"[{thread_id}] Loaded {len(conversation_history)} previous messages for context")
+        
+        # Build messages array with history + current message
+        messages = [{"role": "system", "content": formatted_system_prompt}]
+        messages.extend(conversation_history)  # Add conversation history
+        messages.append({"role": "user", "content": user_message})  # Add current user message
+        
+        logger.info(f"[{thread_id}] Sending {len(messages)} messages to LLM (1 system + {len(conversation_history)} history + 1 current)")
+        
         stream = await client.chat.completions.create(
             model=model_name,
-            messages=[
-                {"role": "system", "content": formatted_system_prompt},
-                {"role": "user", "content": user_message}
-            ],
-            response_format={"type": "json_object"},  # Force valid JSON
+            messages=messages,
+            tools=[DATABASE_QUERY_TOOL],  # Provide the tool
+            tool_choice="auto",  # Let the model decide whether to use the tool
             stream=True,  # Enable streaming
             extra_headers={
                 "HTTP-Referer": "https://github.com/yourusername/yourrepo",  # Optional: for analytics
@@ -920,10 +1222,21 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
         await asyncio.to_thread(insert_message, db, assistant_message_id, thread_id, "assistant", "", assistant_msg_order)
         logger.info(f"[{thread_id}] Assistant message placeholder inserted with message_id: {assistant_message_id}")
         
-        # Stream tokens and update database incrementally
+        yield json.dumps({
+            "event": "status",
+            "thread_id": thread_id,
+            "message": "Streaming response...",
+            "step": "streaming"
+        }) + "\n"
+        
+        # Stream tokens and handle tool calls
         logger.info(f"[{thread_id}] Starting to stream tokens...")
         update_counter = 0
         last_chunk = None
+        
+        # Track tool calls
+        tool_calls_accumulated = {}  # {index: {"id": "...", "name": "...", "arguments": "..."}}
+        render_type = "none"  # Default render type
         
         # OPTIMIZATION: Only update DB every N tokens instead of every token
         DB_UPDATE_INTERVAL = 20  # Update DB every 20 tokens
@@ -940,37 +1253,71 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
             if hasattr(chunk, 'model') and chunk.model:
                 model_used = chunk.model
             
-            # Check if this is the final chunk (no more content)
-            if chunk.choices and len(chunk.choices) > 0:
-                finish_reason = getattr(chunk.choices[0], 'finish_reason', None)
-                if finish_reason:
-                    logger.info(f"[{thread_id}] Chunk finish_reason: {finish_reason}")
-                    # Final chunk often has usage data
-                    if hasattr(chunk, 'usage') and chunk.usage:
-                        usage_data = chunk.usage
-                        logger.info(f"[{thread_id}] Final chunk usage data: {usage_data}")
-            
             if chunk.choices and len(chunk.choices) > 0:
                 delta = chunk.choices[0].delta
+                finish_reason = getattr(chunk.choices[0], 'finish_reason', None)
+                
+                # Handle tool calls
+                if delta and delta.tool_calls:
+                    for tool_call_delta in delta.tool_calls:
+                        index = tool_call_delta.index
+                        if index not in tool_calls_accumulated:
+                            tool_calls_accumulated[index] = {
+                                "id": "",
+                                "name": "",
+                                "arguments": ""
+                            }
+                        
+                        if tool_call_delta.id:
+                            tool_calls_accumulated[index]["id"] = tool_call_delta.id
+                        if tool_call_delta.function:
+                            if tool_call_delta.function.name:
+                                tool_calls_accumulated[index]["name"] = tool_call_delta.function.name
+                            if tool_call_delta.function.arguments:
+                                tool_calls_accumulated[index]["arguments"] += tool_call_delta.function.arguments
+                
+                # Handle direct text content
+                # IMPORTANT: Always accumulate content, even if tool call is detected later
+                # This ensures we save any text the agent said before calling the tool
                 if delta and delta.content:
                     content = delta.content
                     accumulated_content += content
                     update_counter += 1
                     
-                    # ALWAYS stream token to client immediately (no blocking!)
-                    # yield json.dumps({
-                    #     "event": "token",
-                    #     "thread_id": thread_id,
-                    #     "content": content
-                    # }) + "\n"
+                    # Stream token to client immediately (even if tool call is detected)
+                    # The agent might say something before calling the tool
+                    yield json.dumps({
+                        "event": "token",
+                        "thread_id": thread_id,
+                        "content": content
+                    }) + "\n"
                     
                     # OPTIMIZATION: Only update database periodically (not every token!)
                     if update_counter % DB_UPDATE_INTERVAL == 0:
                         await asyncio.to_thread(update_message_content, db, assistant_message_id, accumulated_content)
                         logger.debug(f"[{thread_id}] DB update at token {update_counter} (content length: {len(accumulated_content)})")
+                
+                # Check finish reason
+                if finish_reason:
+                    logger.info(f"[{thread_id}] Chunk finish_reason: {finish_reason}")
+                    if finish_reason == "tool_calls":
+                        logger.info(f"[{thread_id}] Tool calls detected: {len(tool_calls_accumulated)} tool call(s)")
+                    # Final chunk often has usage data
+                    if hasattr(chunk, 'usage') and chunk.usage:
+                        usage_data = chunk.usage
+                        logger.info(f"[{thread_id}] Final chunk usage data: {usage_data}")
         
         # Final update with complete content (ensure DB has the full message)
-        await asyncio.to_thread(update_message_content, db, assistant_message_id, accumulated_content)
+        # CRITICAL: Always save accumulated content, even if tool call was made
+        # This preserves any text the agent said before calling the tool
+        if accumulated_content:
+            await asyncio.to_thread(update_message_content, db, assistant_message_id, accumulated_content)
+            logger.info(f"[{thread_id}] Saved assistant message content (length: {len(accumulated_content)})")
+        elif tool_calls_accumulated:
+            # Even if no content, save a placeholder to preserve the message
+            await asyncio.to_thread(update_message_content, db, assistant_message_id, "[Tool call executed]")
+            logger.info(f"[{thread_id}] Saved assistant message placeholder for tool call")
+        
         logger.info(f"[{thread_id}] Streaming completed. Total content length: {len(accumulated_content)}, tokens: {update_counter}")
         
         # Check last chunk one more time for usage data (OpenRouter often provides it in the final chunk)
@@ -979,53 +1326,66 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
                 usage_data = last_chunk.usage
                 logger.info(f"[{thread_id}] Found usage data in last chunk: {usage_data}")
         
-        # Clean the response to handle any markdown or formatting issues
-        logger.info(f"[{thread_id}] Cleaning JSON response...")
-        cleaned_response = clean_json_response(accumulated_content)
-        logger.info(f"[{thread_id}] Cleaned response length: {len(cleaned_response)}")
+        # Process tool calls or direct response
+        sql_query = ""
+        reply_text = accumulated_content.strip() if accumulated_content else ""
+        final_status = "completed"
+        db_data = None
+        db_sources = []
+        db_error = None
         
-        logger.info(f"[{thread_id}] Parsing JSON...")
-        try:
-            llm_data = json.loads(cleaned_response)
-            logger.info(f"[{thread_id}] JSON parsed successfully")
+        # Check if any tool was called
+        if tool_calls_accumulated:
+            logger.info(f"[{thread_id}] Processing {len(tool_calls_accumulated)} tool call(s)...")
             
-            if not isinstance(llm_data, dict):
-                error_msg = f"LLM response parsed to a non-dictionary type: {type(llm_data).__name__}. Raw data: {cleaned_response}"
-                logger.error(f"[{thread_id}] {error_msg}")
-                raise ValueError(error_msg)
+            # Find all query_database tool calls (allow multiple - agent can correct itself)
+            query_database_calls = [tc for tc in tool_calls_accumulated.values() if tc["name"] == "query_database"]
             
-            sql_query = llm_data.get("query", "").strip()
-            reply_text = llm_data.get("reply", "")
-            render_type = llm_data.get("render", "none")  # Extract render_type from first agent, default to "none" if not provided
-            logger.info(f"[{thread_id}] Extracted sql_query length: {len(sql_query)}, reply_text length: {len(reply_text)}, render_type: {render_type}")
-        except json.JSONDecodeError as json_err:
-            logger.error(f"[{thread_id}] JSON decode error: {json_err}")
-            logger.error(f"[{thread_id}] Error at position: {json_err.pos if hasattr(json_err, 'pos') else 'unknown'}")
-            logger.error(f"[{thread_id}] Failed to parse (first 500 chars): {cleaned_response[:500]}")
-            logger.error(f"[{thread_id}] Failed to parse (last 500 chars): {cleaned_response[-500:]}")
-            # Log the problematic character area if we can identify it
-            if hasattr(json_err, 'pos') and json_err.pos is not None:
-                start = max(0, json_err.pos - 50)
-                end = min(len(cleaned_response), json_err.pos + 50)
-                logger.error(f"[{thread_id}] Problem area: {repr(cleaned_response[start:end])}")
+            if len(query_database_calls) > 1:
+                logger.info(f"[{thread_id}] Multiple query_database tool calls detected ({len(query_database_calls)}). Will execute all of them.")
             
-            # Set error state but don't raise - we'll send error response to client
-            sql_query = ""
-            reply_text = ""  # Will be set by second agent to inform user
-            render_type = "none"  # Default - no data to display on error
-            final_status = "error"
-            db_error = f"JSON parsing error: {str(json_err)}"
-            db_data = None
-            db_sources = []
+            # Process the LAST query_database call (most recent/corrected one)
+            if query_database_calls:
+                tool_call = query_database_calls[-1]  # Use the last one (most recent)
+                try:
+                    # Parse the arguments JSON
+                    tool_args = json.loads(tool_call["arguments"])
+                    sql_query = tool_args.get("sql_query", "").strip()
+                    render_type = tool_args.get("render_type", "none")
+                    logger.info(f"[{thread_id}] Tool call extracted (using last of {len(query_database_calls)}): sql_query length={len(sql_query)}, render_type={render_type}")
+                    
+                    if sql_query:
+                        yield json.dumps({
+                            "event": "status",
+                            "thread_id": thread_id,
+                            "message": "Database query detected. Preparing to execute...",
+                            "step": "preparing_query"
+                        }) + "\n"
+                except json.JSONDecodeError as e:
+                    logger.error(f"[{thread_id}] Failed to parse tool arguments: {e}")
+                    logger.error(f"[{thread_id}] Tool arguments: {tool_call['arguments']}")
+                    db_error = f"Failed to parse tool arguments: {str(e)}"
+                    final_status = "error"
         else:
-            # Only set these if JSON parsing succeeded
-            final_status = "completed"
-            db_data = None
-            db_sources = []
-            db_error = None
+            # No tool call - direct response
+            logger.info(f"[{thread_id}] No tool call detected. Direct response: {reply_text[:100]}")
+            if reply_text:
+                yield json.dumps({
+                    "event": "status",
+                    "thread_id": thread_id,
+                    "message": "Formulating response...",
+                    "step": "formulating"
+                }) + "\n"
         
         # --- PHASE 2: Decision and Execution ---
         if sql_query:
+            yield json.dumps({
+                "event": "status",
+                "thread_id": thread_id,
+                "message": "SQL query generated. Validating safety...",
+                "step": "validating"
+            }) + "\n"
+            
             logger.info(f"[{thread_id}] SQL query generated, validating safety...")
             
             # 1. Sanitize
@@ -1035,6 +1395,13 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
                 logger.warning(f"[{thread_id}] Query blocked as unsafe: {sql_query[:100]}")
             
             if final_status != "error":
+                yield json.dumps({
+                    "event": "status",
+                    "thread_id": thread_id,
+                    "message": "Executing database query...",
+                    "step": "executing"
+                }) + "\n"
+                
                 logger.info(f"[{thread_id}] Executing SQL query...")
                 # 2. Execute SQL
                 db_result = await asyncio.to_thread(execute_db_query, db, sql_query)
@@ -1065,226 +1432,182 @@ async def agent_stream_logic(user_message: str, db: Session, thread_id: str = No
                     final_status = "error"
                     logger.error(f"[{thread_id}] Database error: {db_result['error']}")
         
-        # --- PHASE 2.5: Second Agent - Formulate Final Response ---
+        # --- PHASE 2.5: If tool was called, call the SAME agent again with results ---
         # Initialize defaults (render_type already extracted from first agent or set to default)
         if 'render_type' not in locals():
             render_type = "none"  # Default fallback - let LLM decide or use "none"
         
-        # Second agent is called in these cases:
-        # 1. Query was executed (has sources) - even if 0 rows
-        # 2. Error occurred - to inform user
-        # First agent's reply is ONLY used if there's NO query (clarification request)
-        final_reply = ""  # Will be set by second agent or first agent (only for clarification)
-        second_agent_prompt = ""
-
-
+        # If tool was called, we need to call the agent again with the tool results
+        # Otherwise, use the direct response from the agent
+        
         # 3. SEND STATUS: DATA RETRIEVED
-        row_count = len(db_data) if db_data else 0
-        yield json.dumps({
-            "event": "status", 
-            "thread_id": thread_id, 
-            "message": f"Database query complete. Found {row_count} records.", 
-            "step": "db_result"
-        }) + "\n"
+        if sql_query:
+            row_count = len(db_data) if db_data else 0
+            yield json.dumps({
+                "event": "status", 
+                "thread_id": thread_id, 
+                "message": f"Query complete. Found {row_count} record{'s' if row_count != 1 else ''}. Processing results...", 
+                "step": "processing"
+            }) + "\n"
 
 
-        # Case 1: Query was executed (even with 0 rows) - second agent handles response
-        # If we have a query, always call second agent (even if db_sources is empty - extract from query)
+        # Case 1: Tool was called and query was executed - call the SAME agent again with results
         if sql_query and not db_error:
             # Ensure db_sources is set (extract from query if not already set)
             if not db_sources:
                 db_sources = extract_tables(sql_query)
                 logger.info(f"[{thread_id}] Extracted sources from query: {db_sources}")
             try:
-                logger.info(f"[{thread_id}] Calling second agent to formulate response...")
+                yield json.dumps({
+                    "event": "status",
+                    "thread_id": thread_id,
+                    "message": "Preparing data for response generation...",
+                    "step": "preparing_data"
+                }) + "\n"
                 
-                # Get view type recommendations for the tables
-                view_recommendations = await asyncio.to_thread(get_table_view_recommendations, db, db_sources)
+                logger.info(f"[{thread_id}] Tool was called. Calling agent again with query results...")
                 
                 # Sanitize data for LLM (remove phone/email)
-                # Handle case where db_data might be None or empty
                 sanitized_data = sanitize_data_for_llm(db_data) if db_data else []
-                
-                # Build context for second agent
-                recommendations_text = "\n".join([
-                    f"- {table}: {', '.join(views)}" 
-                    for table, views in view_recommendations.items()
-                ])
-                
-                # Get column names from first row to help agent understand data structure
                 data_sample = sanitized_data[:5] if len(sanitized_data) > 5 else sanitized_data
-                column_info = ""
-                if sanitized_data and len(sanitized_data) > 0:
-                    columns = list(sanitized_data[0].keys())
-                    column_info = f"\nColumns in the data: {', '.join(columns)}"
                 
-                # Build prompt based on whether we have data or not
+                # Build context message with tool results
                 if len(sanitized_data) > 0:
-                    data_context = f"""The data returned from the query (sanitized - phone numbers and emails removed):
-Total rows: {len(sanitized_data)}
-Sample data (first {len(data_sample)} rows):
+                    data_context = f"""The query returned {len(sanitized_data)} row(s). Here's a sample:
 {json.dumps(data_sample, indent=2)}
-{f"\n... and {len(sanitized_data) - len(data_sample)} more rows" if len(sanitized_data) > len(data_sample) else ""}
-
-Based on this data and the user's query, formulate a helpful, conversational response explaining what was found.
-Your response should be natural, informative, and help the user understand the results."""
+{f"\n... and {len(sanitized_data) - len(data_sample)} more rows" if len(sanitized_data) > len(data_sample) else ""}"""
                 else:
-                    data_context = f"""The query executed successfully but returned NO RESULTS (0 rows).
-
-This means the search criteria did not match any records in the database.
-You should inform the user that no results were found and suggest:
-- Checking if the search criteria are correct
-- Trying a different search term or date range
-- Asking if they meant something else
-
-Be helpful and conversational, not just saying "no results found"."""
+                    data_context = "The query executed successfully but returned 0 rows (no results found)."
                 
-                second_agent_prompt = f"""You are formulating a conversational response based on database results.
-User Query: "{user_message}"
-SQL Executed: {sql_query}
-{data_context}
-Return JSON: {{ "reply": "Your response..." }}"""
-
-
-
-
-                if second_agent_prompt:
-                        # 4. SEND STATUS: REFINING
-                        yield json.dumps({
-                            "event": "status", 
-                            "thread_id": thread_id, 
-                            "message": "Formulating final answer...", 
-                            "step": "refining"
-                        }) + "\n"
+                yield json.dumps({
+                    "event": "status",
+                    "thread_id": thread_id,
+                    "message": "Formulating response with query results...",
+                    "step": "formulating"
+                }) + "\n"
                 
-                # Call second agent with a more performant model
-                # Use a high-performance model for formulating the final response
-                # Options: "openai/gpt-4o", "openai/gpt-4-turbo", "anthropic/claude-3-5-sonnet", etc.
-                second_agent_model = os.getenv("SECOND_AGENT_MODEL", "openai/gpt-5-chat")
-                second_agent_stream = await client.chat.completions.create(
-                    model=second_agent_model,
-                    messages=[
-                        {"role": "system", "content": RESPONSE_SYSTEM_PROMPT if RESPONSE_SYSTEM_PROMPT else "You are a helpful assistant that formulates responses to database queries."},
-                        {"role": "user", "content": second_agent_prompt}
-                    ],
-                    response_format={"type": "json_object"},
-                    stream=False,  # No streaming for second agent
+                # Call the SAME agent again with tool results
+                # This follows the standard tool calling pattern: agent -> tool -> agent with results
+                # Include conversation history for context
+                followup_messages = [{"role": "system", "content": formatted_system_prompt}]
+                followup_messages.extend(conversation_history)  # Add conversation history
+                followup_messages.append({"role": "user", "content": user_message})  # Add current user message
+                # Use the last tool call ID (most recent one if multiple)
+                last_tool_call = query_database_calls[-1] if query_database_calls else tool_calls_accumulated[list(tool_calls_accumulated.keys())[-1]]
+                tool_call_id = last_tool_call["id"]
+                
+                followup_messages.append({
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": tool_call_id,
+                            "type": "function",
+                            "function": {
+                                "name": "query_database",
+                                "arguments": json.dumps({"sql_query": sql_query, "render_type": render_type})
+                            }
+                        }
+                    ]
+                })
+                followup_messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call_id,
+                    "content": data_context
+                })
+                
+                logger.info(f"[{thread_id}] Followup call with {len(followup_messages)} messages (including {len(conversation_history)} history)")
+                
+                # IMPORTANT: Don't provide tools in followup call to prevent the agent from calling the tool again
+                # The agent should just formulate a response based on the tool results
+                followup_stream = await client.chat.completions.create(
+                    model=model_name,
+                    messages=followup_messages,
+                    stream=True,
+                    # NO tools parameter - prevent agent from calling tool again!
+                    extra_headers={
+                        "HTTP-Referer": "https://github.com/yourusername/yourrepo",
+                        "X-Title": "Addoc Backend"
+                    },
+                    extra_body={"usage": {"include": True}} if hasattr(client.chat.completions.create, '__call__') else {}
                 )
                 
-                second_agent_response = second_agent_stream.choices[0].message.content
-                logger.info(f"[{thread_id}] Second agent response received: {second_agent_response[:200]}")
+                # Stream the agent's response to the tool results
+                followup_accumulated = ""
+                followup_last_chunk = None
+                is_first_chunk = True  # Track if this is the first content chunk
                 
-                # Track second agent usage
-                second_agent_usage = getattr(second_agent_stream, 'usage', None)
-                second_agent_model_used = getattr(second_agent_stream, 'model', second_agent_model)
+                async for chunk in followup_stream:
+                    followup_last_chunk = chunk
+                    
+                    if chunk.choices and len(chunk.choices) > 0:
+                        delta = chunk.choices[0].delta
+                        if delta and delta.content:
+                            content = delta.content
+                            followup_accumulated += content
+                            
+                            # Add a newline before the first token to separate from tool call
+                            if is_first_chunk:
+                                yield json.dumps({
+                                    "event": "token",
+                                    "thread_id": thread_id,
+                                    "content": "\n"
+                                }) + "\n"
+                                is_first_chunk = False
+                            
+                            # Stream tokens from agent's response
+                            yield json.dumps({
+                                "event": "token",
+                                "thread_id": thread_id,
+                                "content": content
+                            }) + "\n"
+                    
+                    # Track usage from followup call
+                    if hasattr(chunk, 'usage') and chunk.usage:
+                        # Add to existing usage (we'll combine later)
+                        followup_usage = chunk.usage
                 
-                # Parse second agent response
-                cleaned_second_response = clean_json_response(second_agent_response)
-                second_agent_data = json.loads(cleaned_second_response)
+                followup_text = followup_accumulated.strip() if followup_accumulated.strip() else "Here is the visualization of the data you requested:"
+                logger.info(f"[{thread_id}] Agent formulated response with tool results (length: {len(followup_text)})")
                 
-                final_reply = second_agent_data.get("reply", reply_text)
-                # render_type is already set from first agent, don't override it
+                # CRITICAL: Combine content before tool call with response after tool call
+                # This preserves any text the agent said before calling the tool
+                if accumulated_content.strip():
+                    # If there was content before tool call, combine it with the followup
+                    combined_content = accumulated_content.strip() + "\n\n" + followup_text
+                    logger.info(f"[{thread_id}] Combining pre-tool content ({len(accumulated_content)} chars) with post-tool response ({len(followup_text)} chars)")
+                else:
+                    # If no content before, just use the followup
+                    combined_content = followup_text
                 
-                logger.info(f"[{thread_id}] Second agent formulated response (length: {len(final_reply)})")
-                logger.info(f"[{thread_id}] Second agent model: {second_agent_model_used}")
+                # Set final_reply to the combined content so it persists correctly and is sent to client
+                final_reply = combined_content
+                
+                # Update the message with combined content
+                await asyncio.to_thread(update_message_content, db, assistant_message_id, final_reply)
+                logger.info(f"[{thread_id}] Updated assistant message with combined content (total: {len(final_reply)} chars)")
                 
             except Exception as e:
-                logger.error(f"[{thread_id}] Error in second agent: {e}")
+                logger.error(f"[{thread_id}] Error calling agent with tool results: {e}")
                 import traceback
                 logger.error(f"[{thread_id}] Traceback: {traceback.format_exc()}")
                 # Fall back to original reply from first agent
                 if not final_reply:
-                    final_reply = reply_text if reply_text else "Une erreur s'est produite lors de la formulation de la réponse."
+                    final_reply = reply_text if reply_text else "Here is the data you requested."
         
         
         # SCENARIO B: No SQL, but Agent 1 returned a text reply (General Chat/Clarification)
-        # This fixes the "Bypass" feeling. We let Agent 2 polish Agent 1's reply.
         elif not sql_query and reply_text:
-            logger.info(f"[{thread_id}] No SQL generated. Passing Agent 1 reply to Agent 2 for persona consistency.")
-            
-            second_agent_prompt = f"""The user asked: "{user_message}"
-The database assistant (Agent 1) could not generate a query and replied: "{reply_text}"
-
-Please rewrite Agent 1's reply to be more conversational, helpful, and consistent with your persona. 
-If Agent 1 is asking for clarification, ask it politely. 
-If Agent 1 says "I am looking", change it to "I couldn't find specific data about that, could you be more specific?"
-
-Return JSON: {{ "reply": "Your refined response..." }}"""
-        
-        
-
-        
-    # SCENARIO C: Database Error
-        elif db_error:
-             # Extract useful info from the error
-             error_msg = str(db_error)
-             sql_error_match = None
-             if "no such column" in error_msg.lower():
-                 # Extract column name from error
-                 import re
-                 col_match = re.search(r"no such column: (\w+)", error_msg, re.IGNORECASE)
-                 if col_match:
-                     sql_error_match = f"The query tried to use a column '{col_match.group(1)}' that doesn't exist in the database."
-             elif "syntax error" in error_msg.lower():
-                 sql_error_match = "There was a syntax error in the generated SQL query."
-             
-             error_context = sql_error_match if sql_error_match else f"A database error occurred: {error_msg}"
-             
-             second_agent_prompt = f"""The user asked: "{user_message}"
-
-A database error occurred while trying to execute the query:
-{error_context}
-
-The original SQL query that failed was:
-{sql_query if sql_query else 'No query was generated'}
-
-Please explain this error to the user in a friendly, helpful way. Do NOT show the raw error message or technical SQL details. Instead:
-- Explain what went wrong in simple terms
-- Suggest what the user might try instead
-- Be empathetic and helpful
-- If it's a column name issue, suggest they might need to rephrase their query
-
-Return JSON: {{ "reply": "Your friendly explanation..." }}"""
-
-        # --- EXECUTE SECOND AGENT (If we have a prompt) ---
-        if second_agent_prompt:
-            try:
-                logger.info(f"[{thread_id}] Calling second agent...")
-                second_agent_model = os.getenv("SECOND_AGENT_MODEL", "openai/gpt-4o")
-                
-                second_agent_stream = await client.chat.completions.create(
-                    model=second_agent_model,
-                    messages=[
-                        {"role": "system", "content": RESPONSE_SYSTEM_PROMPT or "You are a helpful assistant."},
-                        {"role": "user", "content": second_agent_prompt}
-                    ],
-                    response_format={"type": "json_object"},
-                    stream=False
-                )
-                
-                # Capture Usage Data Here
-                second_agent_response_obj = second_agent_stream.choices[0].message
-                second_agent_response = second_agent_response_obj.content
-                second_agent_usage = getattr(second_agent_stream, 'usage', None)
-                second_agent_model_used = getattr(second_agent_stream, 'model', second_agent_model)
-
-                # Parse Response
-                cleaned_second = clean_json_response(second_agent_response)
-                second_data = json.loads(cleaned_second)
-                final_reply = second_data.get("reply", "")
-
-            except Exception as e:
-                logger.error(f"[{thread_id}] Second Agent Failed: {e}")
-                # Fallback to a friendly error message if Agent 2 crashes
-                if db_error:
-                    # If we have a db_error, provide a friendly fallback
-                    final_reply = "I encountered an issue while processing your request. This might be due to a column name that doesn't exist in the database. Could you try rephrasing your question?"
-                else:
-                    final_reply = reply_text if reply_text else "An error occurred generating the response."
-        
-        else:
-            # Fallback if logic falls through (shouldn't happen with above logic)
+            # Simple direct response
             final_reply = reply_text
+
+        # SCENARIO C: Database Error
+        elif db_error:
+             # Provide error message directly
+             final_reply = f"I encountered an issue while processing your request. The error was: {db_error}"
+        
+        # Fallback if no agent was called (shouldn't happen with above logic)
+        if not final_reply:
+            final_reply = reply_text if reply_text else "I couldn't process your request."
         
         # --- PHASE 3: Extract and Save Analytics ---
         # Extract usage data from OpenRouter response (provided in final chunk)
@@ -1337,36 +1660,6 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
         else:
             logger.warning(f"[{thread_id}] No usage data received from OpenRouter stream for first agent - this may be normal for some models")
         
-        # Combine with second agent usage if available
-        if 'second_agent_usage' in locals() and second_agent_usage:
-            try:
-                second_prompt = 0
-                second_completion = 0
-                second_total = 0
-                second_price = 0.0
-                
-                if hasattr(second_agent_usage, 'prompt_tokens'):
-                    second_prompt = getattr(second_agent_usage, 'prompt_tokens', 0) or 0
-                    second_completion = getattr(second_agent_usage, 'completion_tokens', 0) or 0
-                    second_total = getattr(second_agent_usage, 'total_tokens', 0) or 0
-                    second_price = getattr(second_agent_usage, 'cost', None) or getattr(second_agent_usage, 'total_cost', None) or 0.0
-                elif isinstance(second_agent_usage, dict):
-                    second_prompt = second_agent_usage.get('prompt_tokens', 0) or 0
-                    second_completion = second_agent_usage.get('completion_tokens', 0) or 0
-                    second_total = second_agent_usage.get('total_tokens', 0) or 0
-                    second_price = second_agent_usage.get('cost') or second_agent_usage.get('total_cost') or 0.0
-                
-                # Combine both agents' usage
-                prompt_tokens += second_prompt
-                completion_tokens += second_completion
-                total_tokens += second_total
-                price += second_price
-                
-                logger.info(f"[{thread_id}] Second agent usage - Prompt: {second_prompt}, Completion: {second_completion}, Total: {second_total}, Cost: ${second_price:.6f}")
-                logger.info(f"[{thread_id}] Combined usage - Prompt: {prompt_tokens}, Completion: {completion_tokens}, Total: {total_tokens}, Cost: ${price:.6f}")
-            except Exception as e:
-                logger.error(f"[{thread_id}] Error extracting second agent usage: {e}")
-        
         # Log model information
         if model_used:
             logger.info(f"[{thread_id}] Model used: {model_used}")
@@ -1376,8 +1669,6 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
         
         # Update message metadata with analytics and update thread aggregates
         final_model_log = model_used or model_name
-        if 'second_agent_model_used' in locals() and second_agent_model_used:
-            final_model_log = f"{final_model_log} + {second_agent_model_used}"
         
         # Prepare metadata for assistant message
         message_metadata = {
@@ -1413,8 +1704,26 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
         await asyncio.to_thread(update_thread_aggregates, db, thread_id, total_tokens, price)
         
         logger.info(f"[{thread_id}] Analytics data saved to database - Tokens: {total_tokens}, Price: ${price:.6f}, Model: {final_model_log}")
+
+        # --- PHASE 4: Title Generation (Background-ish) ---
+        # Generate title if it's a new thread or every 5 exchanges (10 messages)
+        # assistant_msg_order is 1, 3, 5, 7, 9... 
+        # So (assistant_msg_order + 1) % 10 == 0 corresponds to 9 (10th msg), 19 (20th msg), etc.
+        if not original_thread_id or (assistant_msg_order > 0 and (assistant_msg_order + 1) % 10 == 0):
+             logger.info(f"[{thread_id}] Generating conversation title...")
+             # Prepare context for title generation
+             # conversation_history is [] if it was new thread
+             # But we can reconstruct what we sent to LLM
+             title_messages = conversation_history.copy()
+             title_messages.append({"role": "user", "content": user_message})
+             if final_reply:
+                 title_messages.append({"role": "assistant", "content": final_reply})
+             
+             # We await it here to ensure it uses the valid DB session
+             # It's fast (small prompt, fast model)
+             await generate_conversation_title(db, thread_id, title_messages)
         
-        # --- PHASE 4: Final DB Update & Stream Result ---
+        # --- PHASE 5: Final DB Update & Stream Result ---
         if db_error:
             logger.error(f"[{thread_id}] Error occurred: {db_error}")
             # Use the second agent's friendly reply if available, otherwise fall back to a generic message
@@ -1447,13 +1756,7 @@ Return JSON: {{ "reply": "Your friendly explanation..." }}"""
                     "completion_tokens": completion_tokens,
                     "total_tokens": total_tokens,
                     "price": price,
-                    "model": model_used or model_name, 
-                    "second_agent_model": second_agent_model_used if 'second_agent_model_used' in locals() else None,
-                    "second_agent_usage": {
-                        "prompt_tokens": getattr(second_agent_usage, 'prompt_tokens', 0) if second_agent_usage else 0,
-                        "completion_tokens": getattr(second_agent_usage, 'completion_tokens', 0) if second_agent_usage else 0,
-                        "total_tokens": getattr(second_agent_usage, 'total_tokens', 0) if second_agent_usage else 0
-                    } if second_agent_usage else None,
+                    "model": model_used or model_name
                 }
             }
 
@@ -1560,4 +1863,4 @@ def search_all(q: Optional[str] = None, db: Session = Depends(get_db)): # Change
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)                                         
+    uvicorn.run(app, host="0.0.0.0", port=8000)
