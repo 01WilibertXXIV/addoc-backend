@@ -57,7 +57,7 @@ def create_pydantic_model(db_model):
 # --- 3. DYNAMIC ROUTE GENERATOR ---
 def create_crud_router(db_model, db_dependency):
     router = APIRouter(
-        prefix=f"/{db_model.__tablename__}", 
+        prefix=f"/api/{db_model.__tablename__}",  # Added /api prefix for frontend compatibility
         tags=[db_model.__tablename__]
     )
     
