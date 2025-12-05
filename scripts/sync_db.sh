@@ -1,0 +1,1 @@
+sqlacodegen sqlite:///../addoc-data/db.sqlite --outfile ./models/__init__.py

@@ -38,4 +38,15 @@ with engine.connect() as connection:
         # FTS5 is usually available in modern SQLite, but if not, we'll continue without it
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
+
+# Import Base from models (SQLAlchemy 2.0 style)
+from models import Base
+
+
+def get_db():
+    """Dependency for getting database session."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
