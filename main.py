@@ -1025,9 +1025,18 @@ async def agent_stream_logic(
     all_accumulated_text = ""  # Track ALL text across turns (pre-tool + post-tool)
     tool_used = None  # Track which tool was used for frontend rendering decisions
     
-    # Agent loop (max 3 turns for tool calls)
-    for turn in range(3):
-        logger.info(f"[{thread_id}] Agent loop turn {turn + 1}/3")
+    # Agent loop (max 3 turns for tool calls, + 1 forced final response if needed)
+    # Use a flag to track if we need to force a final response after tool execution on last turn
+    force_final_response = False
+    turn = 0
+    max_turns = 3
+    
+    while turn < max_turns or force_final_response:
+        is_forced_response = force_final_response
+        if is_forced_response:
+            logger.info(f"[{thread_id}] Forcing final response (no tools)")
+        else:
+            logger.info(f"[{thread_id}] Agent loop turn {turn + 1}/{max_turns}")
         logger.debug(f"[{thread_id}] Messages count: {len(messages)}")
         
         yield json.dumps({
@@ -1039,12 +1048,16 @@ async def agent_stream_logic(
         
         try:
             # Stream from main agent
-            logger.info(f"[{thread_id}] Calling LLM with {len(messages)} messages")
+            # If we're forcing a final response (after tool on last turn), disable tool calling
+            tools_to_use = None if is_forced_response else [DATABASE_QUERY_TOOL, SEARCH_CONTENT_TOOL, GET_TASKS_TOOL, GENERATE_REPORT_TOOL]
+            tool_choice_to_use = "none" if is_forced_response else "auto"
+            
+            logger.info(f"[{thread_id}] Calling LLM with {len(messages)} messages, tools_enabled={not is_forced_response}")
             stream = await client.chat.completions.create(
                 model=MODEL_NAME,
                 messages=messages,
-                tools=[DATABASE_QUERY_TOOL, SEARCH_CONTENT_TOOL, GET_TASKS_TOOL, GENERATE_REPORT_TOOL],
-                tool_choice="auto",
+                tools=tools_to_use,
+                tool_choice=tool_choice_to_use,
                 stream=True,
                 extra_body={"usage": {"include": True}}
             )
@@ -1266,12 +1279,42 @@ async def agent_stream_logic(
                         
                         # Agent WILL summarize this - continue loop
                     else:
+                        # NO RESULTS: Return early with helpful message (no need for agent to summarize nothing)
                         tool_output = f"No results found for '{search_query}'."
                         await asyncio.to_thread(
                             log_message, db, thread_id, "tool", tool_output,
                             {"tool_call_id": tc["id"]}
                         )
-                        messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_output})
+                        
+                        # Build helpful final reply
+                        final_reply = all_accumulated_text.strip() if all_accumulated_text.strip() else (
+                            f"Je n'ai pas trouvé d'informations correspondant à '{search_query}'. "
+                            "Essayez de reformuler votre question ou d'utiliser des mots-clés différents."
+                        )
+                        
+                        # Save final message
+                        final_meta = {
+                            "usage": tracker.to_dict(),
+                            "tool_used": "search_content",
+                            "sources": []
+                        }
+                        await asyncio.to_thread(log_message, db, thread_id, "assistant", final_reply, final_meta)
+                        await asyncio.to_thread(update_thread_analytics, db, thread_id, tracker.total_tokens, tracker.cost)
+                        
+                        # Send final result immediately - NO MORE AGENT TURNS
+                        yield safe_json_dumps({
+                            "event": "result",
+                            "thread_id": thread_id,
+                            "reply": final_reply,
+                            "data": [],
+                            "render": "none",
+                            "sources": [],
+                            "tool_used": "search_content",
+                            "usage": tracker.to_dict()
+                        }) + "\n"
+                        
+                        logger.info(f"[{thread_id}] Search returned no results. Returning early.")
+                        return  # EXIT - don't continue the loop
                         
                 except json.JSONDecodeError as e:
                     tool_output = f"Failed to parse search arguments: {e}"
@@ -1368,11 +1411,34 @@ async def agent_stream_logic(
                     await asyncio.to_thread(log_message, db, thread_id, "tool", tool_output, {"tool_call_id": tc["id"]})
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_output})
             
+            # Check if we're on the last turn - if so, force a final response after tool execution
+            if turn == max_turns - 1:  # Last turn (0-indexed)
+                # Set flag to force final response without tools on next iteration
+                logger.info(f"[{thread_id}] Last turn reached, will force final response after tool execution")
+                force_final_response = True
+                # Don't increment turn - we'll do one more iteration with force_final_response=True
+            else:
+                # Increment turn for next iteration
+                turn += 1
             # Continue loop - let agent respond to tool results
             continue
         
         # No tool calls - final response
         # Use all_accumulated_text which includes pre-tool + post-tool responses
+        # If we have accumulated text, use it; otherwise provide a helpful message based on context
+        if all_accumulated_text.strip():
+            final_reply = all_accumulated_text.strip()
+        elif tool_used == "search_content":
+            final_reply = (
+                "Je n'ai pas trouvé d'informations correspondant à votre recherche. "
+                "Essayez de reformuler votre question ou d'utiliser des mots-clés différents."
+            )
+        else:
+            final_reply = (
+                "Je n'ai pas pu générer de réponse. "
+                "Essayez de reformuler votre question ou contactez le support si le problème persiste."
+            )
+        
         final_meta = {
             "usage": tracker.to_dict(),
             "sql_query": final_sql if final_sql else None,
@@ -1380,7 +1446,7 @@ async def agent_stream_logic(
             "tool_used": tool_used,  # For frontend rendering on history load
             "sources": final_sources if final_sources else None  # Save sources for history loading
         }
-        await asyncio.to_thread(log_message, db, thread_id, "assistant", all_accumulated_text, final_meta)
+        await asyncio.to_thread(log_message, db, thread_id, "assistant", final_reply, final_meta)
         
         # Update thread analytics
         await asyncio.to_thread(update_thread_analytics, db, thread_id, tracker.total_tokens, tracker.cost)
@@ -1389,7 +1455,7 @@ async def agent_stream_logic(
         yield safe_json_dumps({
             "event": "result",
             "thread_id": thread_id,
-            "reply": all_accumulated_text,  # Include pre-tool + post-tool text
+            "reply": final_reply,  # Include pre-tool + post-tool text
             "data": final_data if final_data else [],
             "render": final_render,
             "generated_query": final_sql,
@@ -1400,17 +1466,42 @@ async def agent_stream_logic(
         
         logger.info(f"[{thread_id}] Completed. Tokens: {tracker.total_tokens}, Cost: ${tracker.cost:.6f}")
         break
-    else:
-        # Max turns reached
-        yield json.dumps({
+    
+    # If we exit the loop without sending a result (shouldn't happen, but safety check)
+    if not force_final_response and turn >= max_turns:
+        # Max turns reached without break - this shouldn't happen with the new logic
+        logger.warning(f"[{thread_id}] Loop exited without sending result. Turn: {turn}, Force final: {force_final_response}")
+        # Use accumulated text if available, otherwise show helpful message
+        final_reply = all_accumulated_text.strip() if all_accumulated_text.strip() else (
+            "Je n'ai pas pu compléter votre demande après plusieurs tentatives. "
+            "Essayez de reformuler votre question ou contactez le support si le problème persiste."
+        )
+        
+        # Log the incomplete response
+        final_meta = {
+            "usage": tracker.to_dict(),
+            "sql_query": final_sql if final_sql else None,
+            "render_type": final_render if final_render != "none" else None,
+            "tool_used": tool_used,
+            "sources": final_sources if final_sources else None,
+            "max_turns_reached": True
+        }
+        await asyncio.to_thread(log_message, db, thread_id, "assistant", final_reply, final_meta)
+        await asyncio.to_thread(update_thread_analytics, db, thread_id, tracker.total_tokens, tracker.cost)
+        
+        yield safe_json_dumps({
             "event": "result",
             "thread_id": thread_id,
-            "reply": "I encountered an issue processing your request. Please try again.",
-            "data": [],
-            "render": "none",
+            "reply": final_reply,
+            "data": final_data if final_data else [],
+            "render": final_render,
+            "generated_query": final_sql,
+            "sources": final_sources,
             "tool_used": tool_used,
             "usage": tracker.to_dict()
         }) + "\n"
+        
+        logger.warning(f"[{thread_id}] Max turns reached. Sent accumulated text: {len(all_accumulated_text)} chars")
 
 # ==========================================
 # 7. API ENDPOINTS

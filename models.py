@@ -1,11 +1,20 @@
 from typing import Any, Optional
+import decimal
 
-from sqlalchemy import Column, Enum, ForeignKey, Index, Integer, LargeBinary, REAL, Table, Text, UniqueConstraint, text
+from sqlalchemy import Column, Enum, ForeignKey, Index, Integer, LargeBinary, Numeric, REAL, Table, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.sql.sqltypes import NullType
 
 class Base(DeclarativeBase):
     pass
+
+
+class DrizzleMigrations(Base):
+    __tablename__ = '__drizzle_migrations'
+
+    hash: Mapped[str] = mapped_column(Text, nullable=False)
+    id: Mapped[Optional[decimal.Decimal]] = mapped_column(Numeric, primary_key=True)
+    created_at: Mapped[Optional[decimal.Decimal]] = mapped_column(Numeric)
 
 
 class ActivityTypes(Base):
@@ -67,46 +76,52 @@ class Contacts(Base):
     task_contacts: Mapped[list['TaskContacts']] = relationship('TaskContacts', back_populates='contact')
 
 
-# FTS5 virtual table - excluded from SQLAlchemy models (virtual tables don't need ORM mapping)
-# t_contacts_fts5 = Table(
-#     'contacts_fts5', Base.metadata,
-#     Column('id', NullType),
-#     Column('name', NullType),
-#     Column('email', NullType),
-#     Column('job_title', NullType)
-# )
+t_contacts_fts5 = Table(
+    'contacts_fts5', Base.metadata,
+    Column('id', NullType),
+    Column('name', NullType),
+    Column('email', NullType),
+    Column('job_title', NullType)
+)
 
 
-# FTS5 internal tables - excluded from SQLAlchemy models
-# These are virtual table internals that don't need ORM mapping
-# class ContactsFts5Config(Base):
-#     __tablename__ = 'contacts_fts5_config'
-#     k: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     v: Mapped[Optional[Any]] = mapped_column(NullType)
-# 
-# class ContactsFts5Content(Base):
-#     __tablename__ = 'contacts_fts5_content'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     c0: Mapped[Optional[Any]] = mapped_column(NullType)
-#     c1: Mapped[Optional[Any]] = mapped_column(NullType)
-#     c2: Mapped[Optional[Any]] = mapped_column(NullType)
-#     c3: Mapped[Optional[Any]] = mapped_column(NullType)
-# 
-# class ContactsFts5Data(Base):
-#     __tablename__ = 'contacts_fts5_data'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
-# 
-# class ContactsFts5Docsize(Base):
-#     __tablename__ = 'contacts_fts5_docsize'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
-# 
-# class ContactsFts5Idx(Base):
-#     __tablename__ = 'contacts_fts5_idx'
-#     segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     term: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     pgno: Mapped[Optional[Any]] = mapped_column(NullType)
+class ContactsFts5Config(Base):
+    __tablename__ = 'contacts_fts5_config'
+
+    k: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    v: Mapped[Optional[Any]] = mapped_column(NullType)
+
+
+class ContactsFts5Content(Base):
+    __tablename__ = 'contacts_fts5_content'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    c0: Mapped[Optional[Any]] = mapped_column(NullType)
+    c1: Mapped[Optional[Any]] = mapped_column(NullType)
+    c2: Mapped[Optional[Any]] = mapped_column(NullType)
+    c3: Mapped[Optional[Any]] = mapped_column(NullType)
+
+
+class ContactsFts5Data(Base):
+    __tablename__ = 'contacts_fts5_data'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+
+
+class ContactsFts5Docsize(Base):
+    __tablename__ = 'contacts_fts5_docsize'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+
+
+class ContactsFts5Idx(Base):
+    __tablename__ = 'contacts_fts5_idx'
+
+    segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    term: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    pgno: Mapped[Optional[Any]] = mapped_column(NullType)
 
 
 class Events(Base):
@@ -186,42 +201,50 @@ class Notes(Base):
     project_notes: Mapped[list['ProjectNotes']] = relationship('ProjectNotes', back_populates='note')
 
 
-# FTS5 virtual table - excluded from SQLAlchemy models
-# t_notes_fts5 = Table(
-#     'notes_fts5', Base.metadata,
-#     Column('id', NullType),
-#     Column('title', NullType),
-#     Column('content', NullType)
-# )
+t_notes_fts5 = Table(
+    'notes_fts5', Base.metadata,
+    Column('id', NullType),
+    Column('title', NullType),
+    Column('content', NullType)
+)
 
-# FTS5 internal tables - excluded from SQLAlchemy models
-# class NotesFts5Config(Base):
-#     __tablename__ = 'notes_fts5_config'
-#     k: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     v: Mapped[Optional[Any]] = mapped_column(NullType)
-# 
-# class NotesFts5Content(Base):
-#     __tablename__ = 'notes_fts5_content'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     c0: Mapped[Optional[Any]] = mapped_column(NullType)
-#     c1: Mapped[Optional[Any]] = mapped_column(NullType)
-#     c2: Mapped[Optional[Any]] = mapped_column(NullType)
-# 
-# class NotesFts5Data(Base):
-#     __tablename__ = 'notes_fts5_data'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
-# 
-# class NotesFts5Docsize(Base):
-#     __tablename__ = 'notes_fts5_docsize'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
-# 
-# class NotesFts5Idx(Base):
-#     __tablename__ = 'notes_fts5_idx'
-#     segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     term: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     pgno: Mapped[Optional[Any]] = mapped_column(NullType)
+
+class NotesFts5Config(Base):
+    __tablename__ = 'notes_fts5_config'
+
+    k: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    v: Mapped[Optional[Any]] = mapped_column(NullType)
+
+
+class NotesFts5Content(Base):
+    __tablename__ = 'notes_fts5_content'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    c0: Mapped[Optional[Any]] = mapped_column(NullType)
+    c1: Mapped[Optional[Any]] = mapped_column(NullType)
+    c2: Mapped[Optional[Any]] = mapped_column(NullType)
+
+
+class NotesFts5Data(Base):
+    __tablename__ = 'notes_fts5_data'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+
+
+class NotesFts5Docsize(Base):
+    __tablename__ = 'notes_fts5_docsize'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+
+
+class NotesFts5Idx(Base):
+    __tablename__ = 'notes_fts5_idx'
+
+    segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    term: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    pgno: Mapped[Optional[Any]] = mapped_column(NullType)
 
 
 class Projects(Base):
@@ -300,36 +323,41 @@ class Projects(Base):
     task_projects: Mapped[list['TaskProjects']] = relationship('TaskProjects', back_populates='project')
 
 
-# FTS5 virtual table - excluded from SQLAlchemy models
-# t_projects_fts5 = Table(
-#     'projects_fts5', Base.metadata,
-#     Column('id', NullType),
-#     Column('name', NullType),
-#     Column('summary', NullType)
-# )
+t_projects_fts5 = Table(
+    'projects_fts5', Base.metadata,
+    Column('id', NullType),
+    Column('name', NullType),
+    Column('summary', NullType)
+)
 
 
-# FTS5 internal tables - excluded from SQLAlchemy models
-# class ProjectsFts5Config(Base):
-#     __tablename__ = 'projects_fts5_config'
-#     k: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     v: Mapped[Optional[Any]] = mapped_column(NullType)
-# 
-# class ProjectsFts5Data(Base):
-#     __tablename__ = 'projects_fts5_data'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
-# 
-# class ProjectsFts5Docsize(Base):
-#     __tablename__ = 'projects_fts5_docsize'
-#     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-#     sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
-# 
-# class ProjectsFts5Idx(Base):
-#     __tablename__ = 'projects_fts5_idx'
-#     segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     term: Mapped[Any] = mapped_column(NullType, primary_key=True)
-#     pgno: Mapped[Optional[Any]] = mapped_column(NullType)
+class ProjectsFts5Config(Base):
+    __tablename__ = 'projects_fts5_config'
+
+    k: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    v: Mapped[Optional[Any]] = mapped_column(NullType)
+
+
+class ProjectsFts5Data(Base):
+    __tablename__ = 'projects_fts5_data'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    block: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+
+
+class ProjectsFts5Docsize(Base):
+    __tablename__ = 'projects_fts5_docsize'
+
+    id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
+    sz: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+
+
+class ProjectsFts5Idx(Base):
+    __tablename__ = 'projects_fts5_idx'
+
+    segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    term: Mapped[Any] = mapped_column(NullType, primary_key=True)
+    pgno: Mapped[Optional[Any]] = mapped_column(NullType)
 
 
 class Reservations(Base):
