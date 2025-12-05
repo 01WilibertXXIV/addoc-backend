@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Optional
 import decimal
 
 from sqlalchemy import Column, Enum, ForeignKey, Index, Integer, LargeBinary, Numeric, REAL, Table, Text, UniqueConstraint, text
@@ -88,18 +88,18 @@ t_contacts_fts5 = Table(
 class ContactsFts5Config(Base):
     __tablename__ = 'contacts_fts5_config'
 
-    k: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    v: Mapped[Optional[Any]] = mapped_column(NullType)
+    k: Mapped[str] = mapped_column(Text, primary_key=True)
+    v: Mapped[Optional[str]] = mapped_column(Text)
 
 
 class ContactsFts5Content(Base):
     __tablename__ = 'contacts_fts5_content'
 
     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-    c0: Mapped[Optional[Any]] = mapped_column(NullType)
-    c1: Mapped[Optional[Any]] = mapped_column(NullType)
-    c2: Mapped[Optional[Any]] = mapped_column(NullType)
-    c3: Mapped[Optional[Any]] = mapped_column(NullType)
+    c0: Mapped[Optional[str]] = mapped_column(Text)
+    c1: Mapped[Optional[str]] = mapped_column(Text)
+    c2: Mapped[Optional[str]] = mapped_column(Text)
+    c3: Mapped[Optional[str]] = mapped_column(Text)
 
 
 class ContactsFts5Data(Base):
@@ -119,9 +119,9 @@ class ContactsFts5Docsize(Base):
 class ContactsFts5Idx(Base):
     __tablename__ = 'contacts_fts5_idx'
 
-    segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    term: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    pgno: Mapped[Optional[Any]] = mapped_column(NullType)
+    segid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    term: Mapped[str] = mapped_column(Text, primary_key=True)
+    pgno: Mapped[Optional[int]] = mapped_column(Integer)
 
 
 class Events(Base):
@@ -212,17 +212,17 @@ t_notes_fts5 = Table(
 class NotesFts5Config(Base):
     __tablename__ = 'notes_fts5_config'
 
-    k: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    v: Mapped[Optional[Any]] = mapped_column(NullType)
+    k: Mapped[str] = mapped_column(Text, primary_key=True)
+    v: Mapped[Optional[str]] = mapped_column(Text)
 
 
 class NotesFts5Content(Base):
     __tablename__ = 'notes_fts5_content'
 
     id: Mapped[Optional[int]] = mapped_column(Integer, primary_key=True)
-    c0: Mapped[Optional[Any]] = mapped_column(NullType)
-    c1: Mapped[Optional[Any]] = mapped_column(NullType)
-    c2: Mapped[Optional[Any]] = mapped_column(NullType)
+    c0: Mapped[Optional[str]] = mapped_column(Text)
+    c1: Mapped[Optional[str]] = mapped_column(Text)
+    c2: Mapped[Optional[str]] = mapped_column(Text)
 
 
 class NotesFts5Data(Base):
@@ -242,9 +242,9 @@ class NotesFts5Docsize(Base):
 class NotesFts5Idx(Base):
     __tablename__ = 'notes_fts5_idx'
 
-    segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    term: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    pgno: Mapped[Optional[Any]] = mapped_column(NullType)
+    segid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    term: Mapped[str] = mapped_column(Text, primary_key=True)
+    pgno: Mapped[Optional[int]] = mapped_column(Integer)
 
 
 class Projects(Base):
@@ -334,8 +334,8 @@ t_projects_fts5 = Table(
 class ProjectsFts5Config(Base):
     __tablename__ = 'projects_fts5_config'
 
-    k: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    v: Mapped[Optional[Any]] = mapped_column(NullType)
+    k: Mapped[str] = mapped_column(Text, primary_key=True)
+    v: Mapped[Optional[str]] = mapped_column(Text)
 
 
 class ProjectsFts5Data(Base):
@@ -355,9 +355,9 @@ class ProjectsFts5Docsize(Base):
 class ProjectsFts5Idx(Base):
     __tablename__ = 'projects_fts5_idx'
 
-    segid: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    term: Mapped[Any] = mapped_column(NullType, primary_key=True)
-    pgno: Mapped[Optional[Any]] = mapped_column(NullType)
+    segid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    term: Mapped[str] = mapped_column(Text, primary_key=True)
+    pgno: Mapped[Optional[int]] = mapped_column(Integer)
 
 
 class Reservations(Base):
