@@ -424,6 +424,8 @@ class LLMAgent:
                         
                         # [FIX] Yield result BEFORE logging to DB to ensure frontend gets it even if DB is slow
                         yield safe_json_dumps(result) + "\n"
+                        # Send explicit completion event
+                        yield safe_json_dumps({"event": "done", "thread_id": self.thread_id}) + "\n"
                         final_result_sent = True
                         
                         await self._log_conversation_end(final_reply)
@@ -442,6 +444,8 @@ class LLMAgent:
                 
                 # [FIX] Yield result BEFORE logging
                 yield safe_json_dumps(result) + "\n"
+                # Send explicit completion event
+                yield safe_json_dumps({"event": "done", "thread_id": self.thread_id}) + "\n"
                 final_result_sent = True
                 
                 await self._log_conversation_end(result['reply'])
@@ -451,6 +455,8 @@ class LLMAgent:
             if not final_result_sent:
                 result = self._prepare_final_result()
                 yield safe_json_dumps(result) + "\n"
+                # Send explicit completion event
+                yield safe_json_dumps({"event": "done", "thread_id": self.thread_id}) + "\n"
                 await self._log_conversation_end(result['reply'])
                 
         except Exception as e:
@@ -460,6 +466,8 @@ class LLMAgent:
                     "event": "error", "thread_id": self.thread_id, 
                     "error": str(e), "message": "An internal error occurred."
                 }) + "\n"
+                # Send completion event even on error
+                yield safe_json_dumps({"event": "done", "thread_id": self.thread_id}) + "\n"
 
 async def agent_stream_logic(user_message: str, user_id: str, db: Session, thread_id: Optional[str] = None, user_name: Optional[str] = None, model: Optional[str] = None) -> AsyncGenerator[str, None]:
     agent = LLMAgent(db, thread_id, user_id, user_name, model=model)

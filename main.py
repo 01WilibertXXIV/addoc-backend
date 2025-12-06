@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from database import Base, engine
 from auto_api import auto_register_routes
 import models
+from models import gateway  # Import gateway models to register them
 from database import get_db
 
 # Create database tables
@@ -37,6 +38,9 @@ app.include_router(chat_router)  # /openrouter (no prefix)
 
 from api.v1.endpoints.search import router as search_router
 app.include_router(search_router)  # /search/all, /threads/* (no prefix)
+
+from api.v1.endpoints.gateway import router as gateway_router
+app.include_router(gateway_router, prefix="/api")  # /api/models, /api/chat/completions, etc.
 
 
 @app.get("/")

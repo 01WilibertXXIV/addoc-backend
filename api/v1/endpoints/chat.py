@@ -40,6 +40,11 @@ async def openrouter_endpoint(request: UserQuery, db: Session = Depends(get_db))
                 "error": str(e),
                 "message": "Stream error occurred"
             }) + "\n"
+            # Always send done event, even on error
+            yield json.dumps({
+                "event": "done",
+                "thread_id": request.thread_id or "unknown"
+            }) + "\n"
     
     return StreamingResponse(
         stream_wrapper(),
