@@ -11,9 +11,10 @@ import sqlite3
 import os
 from pathlib import Path
 
-# Get database path (same as database.py)
-BASE_DIR = Path(__file__).resolve().parent
-DB_FILE = BASE_DIR.parent / "addoc-data" / "db.sqlite"
+# Get database path
+# Script is in addoc-backend/scripts/, so go up to addoc-backend, then up to parent, then into addoc-data
+BASE_DIR = Path(__file__).resolve().parent.parent  # addoc-backend
+DB_FILE = BASE_DIR.parent / "addoc-data" / "db.sqlite"  # ../addoc-data/db.sqlite
 
 def init_chat_schema():
     """Initialize the threads and messages tables in SQLite."""

@@ -98,6 +98,22 @@ async def run_sql_specialist(db: Session, request: str, tracker: UsageTracker) -
         if start != -1 and end != -1:
             content = content[start:end + 1]
         
+        # Fix newlines in JSON string values (SQL queries often have newlines)
+        # Replace literal newlines within string values with escaped newlines or spaces
+        import re
+        # Pattern to match "sql_query": "..." with potential newlines
+        def fix_json_string(match):
+            key = match.group(1)
+            value = match.group(2)
+            # Replace newlines and carriage returns with spaces in the SQL query
+            value_cleaned = value.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+            # Collapse multiple spaces
+            value_cleaned = re.sub(r' +', ' ', value_cleaned)
+            return f'{key}"{value_cleaned}"'
+        
+        # Fix the sql_query field specifically
+        content = re.sub(r'("sql_query"\s*:\s*")(.*?)"', fix_json_string, content, flags=re.DOTALL)
+        
         logger.info(f"Parsing JSON: {content[:200]}...")
         spec = json.loads(content)
         sql = spec.get("sql_query", "").strip()
@@ -109,6 +125,17 @@ async def run_sql_specialist(db: Session, request: str, tracker: UsageTracker) -
         
         logger.info(f"SQL Specialist generated query: {sql}")
         logger.info(f"Render type: {render}")
+        
+        # Post-process: Remove any parameter placeholders (safety net)
+        # This should not be needed if the prompt is followed, but acts as a safeguard
+        if '?' in sql:
+            logger.warning("Query contains ? placeholders - this should not happen. Rejecting query.")
+            return {
+                "status": "error", 
+                "error": "Generated query contains parameter placeholders (?). The query must embed all values directly. Please reformulate your request.",
+                "sql": sql,
+                "render": "none"
+            }
         
         # Execute query
         result = await asyncio.to_thread(execute_sql, db, sql)

@@ -31,6 +31,13 @@ auto_register_routes(app, models, get_db)
 from api.v1.router import api_router
 app.include_router(api_router, prefix="/api/v1")
 
+# Include root-level endpoints for backward compatibility
+from api.v1.endpoints.chat import router as chat_router
+app.include_router(chat_router)  # /openrouter (no prefix)
+
+from api.v1.endpoints.search import router as search_router
+app.include_router(search_router)  # /search/all, /threads/* (no prefix)
+
 
 @app.get("/")
 def read_root():

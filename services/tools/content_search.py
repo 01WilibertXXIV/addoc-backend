@@ -1,189 +1,269 @@
 """
-Content search tool - searches across notes, projects, and contacts.
+Content search tool - Advanced FTS5 integration with Multi-Level Detail.
 """
 import logging
-from typing import Dict, Any
+import re
+from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
 
-# Tool definition for LLM
+# --- TOOL DEFINITION ---
 SEARCH_CONTENT_TOOL = {
     "type": "function",
     "function": {
         "name": "search_content",
-        "description": "Search for CONTENT, NOTES, UPDATES, or CONTEXT about a project, contact, or topic. Use for: 'latest updates on X', 'notes about Y', 'what happened with Z', 'status of project'.",
+        "description": "Search for content. YOU MUST CHOOSE THE RIGHT LEVEL based on user query type.",
         "parameters": {
             "type": "object",
             "properties": {
                 "search_query": {
                     "type": "string",
-                    "description": "Keywords or entity name to search for (e.g., 'Exeko', 'SKOL formation')"
+                    "description": "Keywords or concept (e.g., 'Exeko Security')"
                 },
                 "entity_type": {
                     "type": "string",
                     "enum": ["projects", "notes", "contacts", "all"],
-                    "description": "Type of content to search. Use 'all' if unsure."
+                    "description": "Target specific tables or all. Defaults to 'all'."
+                },
+                "detail_level": {
+                    "type": "string",
+                    "enum": ["highlight", "overview", "deep_dive"],
+                    "description": "highlight: Returns ONLY the single latest update/status (for 'what's up', 'latest'). overview: Returns top 3-5 results with context (for 'summarize', 'explain'). deep_dive: Returns 30+ full documents (for 'audit', 'analysis', 'everything')."
+                },
+                "sort_mode": {
+                    "type": "string",
+                    "enum": ["relevance", "recency"],
+                    "description": "relevance: best text match. recency: newest items. 'highlight' mode forces recency."
                 }
             },
-            "required": ["search_query"]
+            "required": ["search_query", "detail_level"]
         }
     }
 }
 
+# --- HELPER FUNCTIONS ---
 
-def run_content_search(db: Session, search_query: str, entity_type: str = "all") -> Dict[str, Any]:
-    """
-    Searches for content across notes, projects, and contacts.
-    Returns text content with source metadata for agent to summarize.
-    """
-    logger.info(f"Content search: query='{search_query}', type={entity_type}")
-    
-    results = []
-    search_term = f"%{search_query}%"
-    
+def _check_fts_table_exists(db: Session, table_name: str) -> bool:
+    """Fast check if an FTS5 virtual table exists to prevent SQL errors."""
     try:
-        # Search PROJECTS
-        if entity_type in ["projects", "all"]:
-            project_query = text("""
-                SELECT 
-                    id,
-                    nom_du_projet as title,
-                    statut as status,
-                    resume_projet as summary,
-                    topo_actuel as current_status,
-                    last_edited_time,
-                    'projects' as source_table
-                FROM projects
-                WHERE nom_du_projet LIKE :term 
-                   OR resume_projet LIKE :term 
-                   OR topo_actuel LIKE :term
-                ORDER BY last_edited_time DESC
-                LIMIT 5
-            """)
-            rows = db.execute(project_query, {"term": search_term}).fetchall()
+        sql = text("SELECT 1 FROM sqlite_master WHERE type='table' AND name=:name")
+        return db.execute(sql, {"name": table_name}).scalar() is not None
+    except Exception:
+        return False
+
+def _build_smart_fts_query(raw_query: str, mode: str) -> str:
+    """
+    Constructs a robust FTS5 query string based on intent.
+    """
+    clean = raw_query.replace('"', '').replace("'", "").strip()
+    
+    # Respect explicit boolean operators
+    if " OR " in clean.upper() or " AND " in clean.upper():
+        return clean
+
+    parts = clean.split()
+    if not parts: return ""
+
+    # Deep Dive = Wide Net (OR). Highlight/Overview = Precision (AND)
+    if mode == "deep_dive":
+        terms = [f'"{p}"*' for p in parts]
+        return " OR ".join(terms)
+    else:
+        terms = [f'"{p}"*' for p in parts]
+        return " ".join(terms)
+
+# --- MAIN SEARCH FUNCTION ---
+
+def run_content_search(
+    db: Session, 
+    search_query: str, 
+    entity_type: str = "all", 
+    detail_level: str = "overview", # Default to middle ground
+    sort_mode: str = "relevance"
+) -> Dict[str, Any]:
+    
+    # 1. INTENT & LEVEL CONFIGURATION
+    
+    # Level 1: HIGHLIGHT (The "What's up?" mode)
+    if detail_level == "highlight":
+        limit_count = 2          # Just the latest 1-2 items
+        return_full_text = False # Snippets only
+        sort_mode = "recency"    # Force chronological order
+        snippet_len = 20         # Very short snippets
+        
+    # Level 2: OVERVIEW (The "Tell me about X" mode)
+    elif detail_level == "overview":
+        limit_count = 5
+        return_full_text = False
+        snippet_len = 35         # Standard snippets
+        # Keep user's sort_mode (usually relevance)
+
+    # Level 3: DEEP DIVE (The "Audit/Research" mode)
+    else: # deep_dive
+        limit_count = 30
+        return_full_text = True
+        sort_mode = "relevance"  # Usually best match, user can override
+        snippet_len = 100        # Irrelevant (full text used)
+
+    # Overwrite sort if explicit keywords present (safety net)
+    if any(k in search_query.lower() for k in ["latest", "update", "new", "recent"]):
+        sort_mode = "recency"
+
+    logger.info(f"Search: '{search_query}' | Level: {detail_level} | Sort: {sort_mode} | Limit: {limit_count}")
+
+    results = []
+    fts_query_str = _build_smart_fts_query(search_query, detail_level)
+    like_query_str = f"%{search_query}%"
+
+    try:
+        # =========================================================
+        # SEARCH NOTES 
+        # =========================================================
+        if entity_type in ["notes", "all"]:
+            has_fts = _check_fts_table_exists(db, "notes_fts5")
+            
+            if has_fts:
+                # Dynamic snippet length based on detail_level
+                snippet_cmd = f"snippet(notes_fts5, 2, '<b>', '</b>', '...', {snippet_len})"
+                select_content = "n.content" if return_full_text else f"{snippet_cmd} as content_snippet"
+                
+                # Sort logic
+                if sort_mode == "recency":
+                    order_clause = "n.date DESC"
+                else:
+                    order_clause = "notes_fts5.rank"
+
+                sql = text(f"""
+                    SELECT n.notion_id, n.title, {select_content}, n.date, notes_fts5.rank
+                    FROM notes_fts5 
+                    JOIN notes n ON n.rowid = notes_fts5.rowid
+                    WHERE notes_fts5 MATCH :term
+                    ORDER BY {order_clause}
+                    LIMIT :limit
+                """)
+                rows = db.execute(sql, {"term": fts_query_str, "limit": limit_count}).fetchall()
+            else:
+                sql = text(f"""
+                    SELECT notion_id, title, content, date, 0 as rank
+                    FROM notes WHERE title LIKE :term OR content LIKE :term
+                    ORDER BY date DESC LIMIT :limit
+                """)
+                rows = db.execute(sql, {"term": like_query_str, "limit": limit_count}).fetchall()
+
             for row in rows:
+                content = row[2] or ""
+                # Manual truncation for fallback
+                if not has_fts and not return_full_text:
+                    trunc_len = 150 if detail_level == "highlight" else 400
+                    if len(content) > trunc_len: content = content[:trunc_len] + "..."
+                
                 results.append({
+                    "source": "note",
+                    "source_table": "notes",
+                    "source_id": row[0],  # notion_id
+                    "title": row[1],
+                    "date": row[3],
+                    "content": content,
+                    "relevance": row[4] if has_fts else None
+                })
+
+        # =========================================================
+        # SEARCH PROJECTS
+        # =========================================================
+        if entity_type in ["projects", "all"]:
+            has_fts = _check_fts_table_exists(db, "projects_fts5")
+            
+            if has_fts:
+                if sort_mode == "recency":
+                    order_clause = "p.last_edited_time DESC" 
+                else:
+                    order_clause = "projects_fts5.rank"
+                
+                sql = text(f"""
+                    SELECT p.id, p.nom_du_projet, p.statut, p.resume_projet, p.topo_actuel, projects_fts5.rank
+                    FROM projects_fts5 
+                    JOIN projects p ON p.rowid = projects_fts5.rowid
+                    WHERE projects_fts5 MATCH :term
+                    ORDER BY {order_clause}
+                    LIMIT :limit
+                """)
+                rows = db.execute(sql, {"term": fts_query_str, "limit": limit_count}).fetchall()
+            else:
+                sql = text("""
+                    SELECT id, nom_du_projet, statut, resume_projet, topo_actuel, 0
+                    FROM projects 
+                    WHERE nom_du_projet LIKE :term OR resume_projet LIKE :term
+                    ORDER BY last_edited_time DESC LIMIT :limit
+                """)
+                rows = db.execute(sql, {"term": like_query_str, "limit": limit_count}).fetchall()
+
+            for row in rows:
+                status_txt = f"Current Status: {row[4]}" if row[4] else ""
+                summary_txt = f"Summary: {row[3]}" if row[3] else ""
+                
+                # Logic for Highlight vs Overview
+                if detail_level == "highlight":
+                    # Only show Status if available, otherwise short summary
+                    combined = status_txt if status_txt else summary_txt[:150]
+                elif detail_level == "overview":
+                    combined = f"{status_txt}\n{summary_txt}"[:500]
+                else:
+                    combined = f"{status_txt}\n{summary_txt}"
+
+                results.append({
+                    "source": "project",
                     "source_table": "projects",
-                    "source_id": row[0],
+                    "source_id": row[0],  # id
                     "title": row[1],
                     "status": row[2],
-                    "content": row[3] or row[4] or "",  # summary or current_status
-                    "last_edited": row[5]
+                    "content": combined,
+                    "relevance": row[5]
                 })
-        
-        # Search NOTES
-        if entity_type in ["notes", "all"]:
-            notes_query = text("""
-                SELECT 
-                    n.notion_id as id,
-                    n.title,
-                    n.type,
-                    n.content,
-                    n.date,
-                    n.last_edited_at,
-                    'notes' as source_table
-                FROM notes n
-                WHERE n.title LIKE :term 
-                   OR n.content LIKE :term
-                ORDER BY COALESCE(n.date, n.last_edited_at) DESC
-                LIMIT 10
-            """)
-            rows = db.execute(notes_query, {"term": search_term}).fetchall()
-            for row in rows:
-                content = row[3] or ""
-                # Truncate content for context (first 500 chars)
-                if len(content) > 500:
-                    content = content[:500] + "..."
-                results.append({
-                    "source_table": "notes",
-                    "source_id": row[0],
-                    "title": row[1],
-                    "type": row[2],
-                    "content": content,
-                    "date": row[4],
-                    "last_edited": row[5]
-                })
-        
-        # Search CONTACTS
-        if entity_type in ["contacts", "all"]:
-            contacts_query = text("""
-                SELECT 
-                    notion_id as id,
-                    name,
-                    job_title,
-                    type,
-                    industry,
-                    'contacts' as source_table
-                FROM contacts
-                WHERE name LIKE :term 
-                   OR job_title LIKE :term
-                   OR industry LIKE :term
-                ORDER BY last_edited_at DESC
-                LIMIT 5
-            """)
-            rows = db.execute(contacts_query, {"term": search_term}).fetchall()
-            for row in rows:
-                results.append({
-                    "source_table": "contacts",
-                    "source_id": row[0],
-                    "title": row[1],
-                    "job_title": row[2],
-                    "type": row[3],
-                    "industry": row[4]
-                })
-        
-        # Also search for notes RELATED to a project by name
-        if entity_type in ["projects", "all"]:
-            # Find project IDs matching the search
-            project_ids_query = text("""
-                SELECT id FROM projects WHERE nom_du_projet LIKE :term LIMIT 3
-            """)
-            project_rows = db.execute(project_ids_query, {"term": search_term}).fetchall()
-            project_ids = [r[0] for r in project_rows]
-            
-            if project_ids:
-                # Get notes linked to these projects
-                for pid in project_ids:
-                    related_notes_query = text("""
-                        SELECT 
-                            n.notion_id as id,
-                            n.title,
-                            n.type,
-                            n.content,
-                            n.date,
-                            'notes' as source_table,
-                            :pid as related_project_id
-                        FROM notes n
-                        JOIN project_notes pn ON n.notion_id = pn.note_id
-                        WHERE pn.project_id = :pid
-                        ORDER BY COALESCE(n.date, n.last_edited_at) DESC
-                        LIMIT 5
-                    """)
-                    rows = db.execute(related_notes_query, {"pid": pid}).fetchall()
-                    for row in rows:
-                        content = row[3] or ""
-                        if len(content) > 500:
-                            content = content[:500] + "..."
-                        # Avoid duplicates
-                        if not any(r.get("source_id") == row[0] for r in results):
-                            results.append({
-                                "source_table": "notes",
-                                "source_id": row[0],
-                                "title": row[1],
-                                "type": row[2],
-                                "content": content,
-                                "date": row[4],
-                                "related_to_project": pid
-                            })
-        
-        logger.info(f"Content search found {len(results)} results")
-        return {"status": "success", "results": results, "count": len(results)}
-        
-    except Exception as e:
-        logger.error(f"Content search error: {e}")
-        import traceback
-        logger.error(traceback.format_exc())
-        return {"status": "error", "error": str(e), "results": []}
 
+        # =========================================================
+        # SEARCH CONTACTS (Only fetch contacts if NOT in Highlight mode)
+        # =========================================================
+        if entity_type in ["contacts", "all"] and detail_level != "highlight":
+            has_fts = _check_fts_table_exists(db, "contacts_fts5")
+            c_limit = 5 if detail_level == "overview" else 20
+            
+            if has_fts:
+                sql = text(f"""
+                    SELECT c.notion_id, c.name, c.job_title, c.industry
+                    FROM contacts_fts5 
+                    JOIN contacts c ON c.rowid = contacts_fts5.rowid
+                    WHERE contacts_fts5 MATCH :term
+                    ORDER BY contacts_fts5.rank LIMIT {c_limit}
+                """)
+                rows = db.execute(sql, {"term": fts_query_str}).fetchall()
+            else:
+                sql = text(f"""
+                    SELECT notion_id, name, job_title, industry
+                    FROM contacts WHERE name LIKE :term LIMIT {c_limit}
+                """)
+                rows = db.execute(sql, {"term": like_query_str}).fetchall()
+                
+            for row in rows:
+                results.append({
+                    "source": "contact",
+                    "source_table": "contacts",
+                    "source_id": row[0],  # notion_id
+                    "title": row[1],
+                    "content": f"{row[2] or ''} - {row[3] or ''}"
+                })
+
+        return {
+            "status": "success", 
+            "meta": {
+                "level": detail_level, 
+                "sort": sort_mode, 
+                "results_count": len(results)
+            },
+            "results": results
+        }
+
+    except Exception as e:
+        logger.error(f"Search failed: {e}")
+        return {"status": "error", "error": str(e), "results": []}

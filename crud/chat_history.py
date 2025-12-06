@@ -8,7 +8,7 @@ import logging
 from typing import Optional, List, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import text
-from config import client
+from config import client, MODEL_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ async def generate_title_if_needed(db: Session, thread_id: str, first_message: s
             return
         
         res = await client.chat.completions.create(
-            model="anthropic/claude-3-haiku",
+            model=MODEL_NAME,
             messages=[{"role": "user", "content": f"Create a 3-5 word title for: {first_message[:200]}"}],
             max_tokens=15
         )

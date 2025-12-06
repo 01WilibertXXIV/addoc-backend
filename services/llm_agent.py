@@ -7,7 +7,7 @@ import asyncio
 import logging
 from typing import AsyncGenerator, List, Dict, Any, Optional
 from sqlalchemy.orm import Session
-
+from datetime import datetime
 from config import client, MODEL_NAME
 from crud.chat_history import (
     get_or_create_thread, log_message, update_thread_analytics,
@@ -64,7 +64,7 @@ class LLMAgent:
         """Build message context with history."""
         history = await asyncio.to_thread(get_conversation_history, self.db, self.thread_id, 20)
         user_context = self._build_user_context()
-        system_prompt = MAIN_AGENT_PROMPT + user_context
+        system_prompt = MAIN_AGENT_PROMPT.format(current_date=datetime.now().strftime("%d %B %Y")) + user_context
         
         self.messages = [{"role": "system", "content": system_prompt}]
         self.messages.extend(history[:-1] if history else [])  # Exclude the just-logged user message
@@ -135,14 +135,65 @@ class LLMAgent:
             
         except Exception as e:
             logger.error(f"[{self.thread_id}] LLM call failed: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-            raise
+            raise ValueError(f"LLM API Error: {str(e)}")
+
+
+    async def _smart_compress_results(self, items: List[Dict[str, Any]]) -> str:
+        """
+        Uses a cheap, fast model (gpt-4o-mini) to summarize large text blocks 
+        in parallel so the main agent gets dense information without token overflow.
+        """
+        import asyncio
+        
+        # 1. Identify which items need compression (e.g. huge notes)
+        tasks = []
+        indices_to_compress = []
+        
+        for i, item in enumerate(items):
+            content = item.get('content', '')
+            # If content is massive (> 2000 chars), we compress it
+            if len(content) > 2000:
+                indices_to_compress.append(i)
+                prompt = (
+                    f"Summarize the following document strictly retaining key dates, "
+                    f"decisions, statuses, clients, projects, and technical details. Keep it dense. \n\n"
+                    f"DOCUMENT TITLE: {item.get('title')}\n"
+                    f"CONTENT:\n{content[:15000]}" # Limit input to compressor too, just in case
+                )
+                tasks.append(client.chat.completions.create(
+                    model="openai/gpt-5.1-codex-mini",
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=400,
+                    extra_body={"usage": {"include": True}}
+                ))
+
+        if not tasks:
+            return "" # Nothing to compress
+
+        # 2. Run compression in parallel (FAST)
+        logger.info(f"Compressing {len(tasks)} large documents using gpt-5.1-codex-mini...")
+        responses = await asyncio.gather(*tasks)
+
+        # 3. Replace the huge content with the dense summary and track usage
+        compression_model = "openai/gpt-5.1-codex-mini"
+        for idx, response in zip(indices_to_compress, responses):
+            # Track usage for compression calls
+            if response.usage:
+                self.tracker.add(response.usage, compression_model)
+            
+            summary = response.choices[0].message.content
+            original_title = items[idx].get('title', 'Unknown')
+            # Tag it so the Main Agent knows this is a summary
+            items[idx]['content'] = f"__AI_SUMMARY_OF_DOCUMENT__:\n{summary}"
+            logger.debug(f"Compressed '{original_title}' from huge text to summary.")
+
+        return "Compression complete"
     
     async def _execute_tool(self, tool_name: str, tool_call_id: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a tool and return results."""
         logger.info(f"[{self.thread_id}] Executing tool: {tool_name}")
         
+        # --- TOOL: QUERY DATABASE ---
         if tool_name == "query_database":
             request = arguments.get("natural_language_request", "")
             result = await run_sql_specialist(self.db, request, self.tracker)
@@ -169,11 +220,38 @@ class LLMAgent:
                 )
                 return {"success": False, "output": tool_output, "should_continue": True}
         
+        # --- TOOL: SEARCH CONTENT ---
         elif tool_name == "search_content":
             search_query = arguments.get("search_query", "")
             entity_type = arguments.get("entity_type", "all")
+            detail_level = arguments.get("detail_level", "brief")
+            sort_mode = arguments.get("sort_mode", "relevance")
+
+            result = await asyncio.to_thread(
+                run_content_search, self.db, search_query, entity_type, detail_level, sort_mode
+            )
+
+            if detail_level == "highlight":
+                logger.debug("Searching for latest updates...")
+            elif detail_level == "overview":
+                logger.debug("Performing overview analysis...")
+            else: # deep_dive
+                logger.debug("Performing deep dive analysis...")
+
+            total_chars = sum(len(r.get('content', '')) for r in result['results'])
             
-            result = await asyncio.to_thread(run_content_search, self.db, search_query, entity_type)
+            # If we have > 20k chars of text, we compress using the "Intern"
+            compression_status = None
+            if total_chars > 20000:
+                compression_status = {
+                    "event": "status",
+                    "thread_id": self.thread_id,
+                    "message": "Found extensive data. Reading and summarizing for you...",
+                    "step": "compressing"
+                }
+                
+                # This modifies result['results'] in place
+                await self._smart_compress_results(result['results'])
             
             if result["status"] == "success" and result["results"]:
                 # Format results for agent
@@ -181,30 +259,38 @@ class LLMAgent:
                 sources_info = []
                 
                 for item in result["results"]:
-                    source_ref = f"[{item['source_table']}:{item['source_id']}]"
+                    source_ref = f"[{item.get('source', 'unknown')}:{item['source_id']}]"
                     sources_info.append({
-                        "table": item["source_table"],
+                        "table": item.get("source_table", "unknown"),
                         "id": item["source_id"],
                         "title": item.get("title", "")
                     })
                     
-                    if item["source_table"] == "projects":
+                    if item.get("source") == "project":
                         content_items.append(f"{source_ref} PROJECT '{item.get('title', 'Untitled')}' - Status: {item.get('status', 'N/A')}\n{item.get('content', '')}")
-                    elif item["source_table"] == "notes":
+                    elif item.get("source") == "note":
                         date_str = item.get('date', item.get('last_edited', ''))
                         content_items.append(f"{source_ref} NOTE '{item.get('title', 'Untitled')}' ({date_str})\n{item.get('content', '')}")
-                    elif item["source_table"] == "contacts":
-                        content_items.append(f"{source_ref} CONTACT '{item.get('title', '')}' - {item.get('job_title', '')} ({item.get('type', '')})")
+                    elif item.get("source") == "contact":
+                        content_items.append(f"{source_ref} CONTACT '{item.get('title', '')}' - {item.get('content', '')}")
                 
                 tool_output = f"Found {len(result['results'])} items:\n\n" + "\n\n---\n\n".join(content_items)
+                tool_output += f"\n\n⚠️ IMPORTANT: Tu DOIS inclure les citations [table:id] dans ta réponse."
+
+                # --- SAFETY: TRUNCATE HUGE OUTPUTS ---
+                # This prevents crashing the LLM context window in the next turn
+                if len(tool_output) > 60000:
+                    tool_output = tool_output[:30000] + "\n...[CONTENT TRUNCATED FOR SAFETY]...\n" + tool_output[-30000:]
+                    logger.warning(f"[{self.thread_id}] Truncated search result from {len(tool_output)} to 60k chars")
+
                 self.final_sources = sources_info
                 self.tool_used = "search_content"
                 
                 await asyncio.to_thread(
-                    log_message, self.db, self.thread_id, "tool", f"Search returned {len(result['results'])} items",
+                    log_message, self.db, self.thread_id, "tool", f"Search returned {len(result['results'])} items (length: {len(tool_output)})",
                     {"tool_call_id": tool_call_id, "sources": sources_info}
                 )
-                return {"success": True, "output": tool_output, "should_continue": True}
+                return {"success": True, "output": tool_output, "should_continue": True, "status_message": compression_status}
             else:
                 # No results - return early
                 tool_output = f"No results found for '{search_query}'."
@@ -214,6 +300,7 @@ class LLMAgent:
                 )
                 return {"success": False, "output": tool_output, "should_continue": False, "early_return": True}
         
+        # --- TOOL: GET TASKS ---
         elif tool_name == "get_tasks":
             filter_type = arguments.get("filter_type", "all")
             project_name = arguments.get("project_name")
@@ -237,6 +324,7 @@ class LLMAgent:
                     task_items.append(f"{source_ref} TASK '{task.get('title', 'Untitled')}' - {task.get('status', 'N/A')} ({due_str})")
                 
                 tool_output = f"Found {len(result['results'])} tasks:\n\n" + "\n".join(task_items)
+                tool_output += f"\n\n⚠️ IMPORTANT: Tu DOIS inclure les citations [table:id] dans ta réponse."
                 self.final_sources = sources_info
                 self.tool_used = "get_tasks"
                 
@@ -253,6 +341,7 @@ class LLMAgent:
                 )
                 return {"success": False, "output": tool_output, "should_continue": True}
         
+        # --- TOOL: GENERATE REPORT ---
         elif tool_name == "generate_report":
             report_type = arguments.get("report_type", "monthly_summary")
             project_name = arguments.get("project_name")
@@ -320,154 +409,185 @@ class LLMAgent:
     
     async def run(self, user_message: str) -> AsyncGenerator[str, None]:
         """Main agent loop - orchestrates the conversation flow."""
-        # Initialize
-        await self._initialize_thread()
-        yield json.dumps({"event": "thread_start", "thread_id": self.thread_id}) + "\n"
-        
-        # Log user message
-        await asyncio.to_thread(log_message, self.db, self.thread_id, "user", user_message)
-        
-        # Generate title in background
-        asyncio.create_task(generate_title_if_needed(self.db, self.thread_id, user_message))
-        
-        # Build messages
-        await self._build_messages(user_message)
-        
-        # Main agent loop
-        while self.turn < self.max_turns or self.force_final_response:
-            is_forced = self.force_final_response
+        try:
+            # Initialize
+            await self._initialize_thread()
+            yield json.dumps({"event": "thread_start", "thread_id": self.thread_id}) + "\n"
             
-            yield json.dumps({
-                "event": "status",
-                "thread_id": self.thread_id,
-                "message": "Thinking..." if self.turn == 0 else "Processing results...",
-                "step": "analyzing"
-            }) + "\n"
+            # Log user message
+            await asyncio.to_thread(log_message, self.db, self.thread_id, "user", user_message)
             
-            # Stream LLM response
-            accumulated_text = ""
-            tool_calls = {}
+            # Generate title in background
+            asyncio.create_task(generate_title_if_needed(self.db, self.thread_id, user_message))
             
-            async for chunk in self._stream_llm_response(tools_enabled=not is_forced):
-                if chunk["type"] == "token":
-                    yield json.dumps({
-                        "event": "token",
-                        "thread_id": self.thread_id,
-                        "content": chunk["content"]
-                    }) + "\n"
-                elif chunk["type"] == "complete":
-                    accumulated_text = chunk["accumulated_text"]
-                    tool_calls = chunk["tool_calls"]
+            # Build messages
+            await self._build_messages(user_message)
             
-            # Handle tool calls
-            if tool_calls:
-                # Get the last tool call
-                tc = list(tool_calls.values())[-1]
+            # Main agent loop
+            while self.turn < self.max_turns or self.force_final_response:
+                is_forced = self.force_final_response
                 
-                # Log assistant's tool call intent
-                tool_calls_meta = [
-                    {"id": v["id"], "type": "function", "function": {"name": v["name"], "arguments": v["arguments"]}}
-                    for v in tool_calls.values()
-                ]
-                await asyncio.to_thread(
-                    log_message, self.db, self.thread_id, "assistant", accumulated_text,
-                    {"tool_calls": tool_calls_meta}
-                )
-                self.messages.append({"role": "assistant", "content": accumulated_text, "tool_calls": tool_calls_meta})
+                # Feedback to frontend
+                step_msg = "Thinking..." if self.turn == 0 else "Processing results..."
+                yield json.dumps({
+                    "event": "status",
+                    "thread_id": self.thread_id,
+                    "message": step_msg,
+                    "step": "analyzing"
+                }) + "\n"
                 
-                # Execute tool
-                try:
-                    args = json.loads(tc["arguments"])
-                    tool_result = await self._execute_tool(tc["name"], tc["id"], args)
+                # Stream LLM response
+                accumulated_text = ""
+                tool_calls = {}
+                
+                async for chunk in self._stream_llm_response(tools_enabled=not is_forced):
+                    if chunk["type"] == "token":
+                        yield json.dumps({
+                            "event": "token",
+                            "thread_id": self.thread_id,
+                            "content": chunk["content"]
+                        }) + "\n"
+                    elif chunk["type"] == "complete":
+                        accumulated_text = chunk["accumulated_text"]
+                        tool_calls = chunk["tool_calls"]
+                
+                # Handle tool calls
+                if tool_calls:
+                    # Get the last tool call
+                    tc = list(tool_calls.values())[-1]
                     
-                    # Send status update
-                    yield json.dumps({
-                        "event": "status",
-                        "thread_id": self.thread_id,
-                        "message": f"Executing {tc['name']}...",
-                        "step": "executing",
-                        "tool": tc["name"]
-                    }) + "\n"
-                    
-                    # Check if we should return early (query_database success or search_content no results)
-                    if not tool_result.get("should_continue", True):
-                        if tool_result.get("early_return"):
-                            # Build early return response
-                            final_reply = self.all_accumulated_text.strip() if self.all_accumulated_text.strip() else (
-                                f"Je n'ai pas trouvé d'informations correspondant à votre recherche. "
-                                "Essayez de reformuler votre question ou d'utiliser des mots-clés différents."
-                            )
-                            final_meta = {
-                                "usage": self.tracker.to_dict(),
-                                "tool_used": "search_content",
-                                "sources": []
-                            }
-                            await asyncio.to_thread(log_message, self.db, self.thread_id, "assistant", final_reply, final_meta)
-                            await asyncio.to_thread(update_thread_analytics, self.db, self.thread_id, self.tracker.total_tokens, self.tracker.cost)
-                            
-                            yield safe_json_dumps({
-                                "event": "result",
-                                "thread_id": self.thread_id,
-                                "reply": final_reply,
-                                "data": [],
-                                "render": "none",
-                                "sources": [],
-                                "tool_used": "search_content",
-                                "usage": self.tracker.to_dict()
-                            }) + "\n"
-                            return
-                        else:
-                            # Query database success - return with data
-                            final_reply = self.all_accumulated_text.strip() if self.all_accumulated_text.strip() else f"{len(self.final_data)} résultats trouvés."
-                            final_meta = {
-                                "usage": self.tracker.to_dict(),
-                                "sql_query": self.final_sql,
-                                "render_type": self.final_render,
-                                "tool_used": "query_database",
-                                "query_result": self.final_data
-                            }
-                            await asyncio.to_thread(log_message, self.db, self.thread_id, "assistant", final_reply, final_meta)
-                            await asyncio.to_thread(update_thread_analytics, self.db, self.thread_id, self.tracker.total_tokens, self.tracker.cost)
-                            
-                            yield safe_json_dumps({
-                                "event": "result",
-                                "thread_id": self.thread_id,
-                                "reply": final_reply,
-                                "data": self.final_data,
-                                "render": self.final_render,
-                                "generated_query": self.final_sql,
-                                "sources": self.final_sources,
-                                "tool_used": "query_database",
-                                "usage": self.tracker.to_dict()
-                            }) + "\n"
-                            return
-                    
-                    # Add tool result to messages
-                    self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_result["output"]})
-                    
-                    # Check if we're on the last turn
-                    if self.turn == self.max_turns - 1:
-                        self.force_final_response = True
-                    else:
-                        self.turn += 1
-                    continue
-                    
-                except json.JSONDecodeError as e:
-                    tool_output = f"Failed to parse tool arguments: {e}"
+                    # Log assistant's tool call intent
+                    tool_calls_meta = [
+                        {"id": v["id"], "type": "function", "function": {"name": v["name"], "arguments": v["arguments"]}}
+                        for v in tool_calls.values()
+                    ]
                     await asyncio.to_thread(
-                        log_message, self.db, self.thread_id, "tool", tool_output,
-                        {"tool_call_id": tc["id"]}
+                        log_message, self.db, self.thread_id, "assistant", accumulated_text,
+                        {"tool_calls": tool_calls_meta}
                     )
-                    self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_output})
-                    self.turn += 1
-                    continue
+                    self.messages.append({"role": "assistant", "content": accumulated_text, "tool_calls": tool_calls_meta})
+                    
+                    # Execute tool
+                    try:
+                        # Yield status update: Executing
+                        yield json.dumps({
+                            "event": "status",
+                            "thread_id": self.thread_id,
+                            "message": f"Executing {tc['name']}...",
+                            "step": "executing",
+                            "tool": tc["name"]
+                        }) + "\n"
+                        
+                        args = json.loads(tc["arguments"])
+                        tool_result = await self._execute_tool(tc["name"], tc["id"], args)
+                        
+                        # Yield compression status if it exists
+                        if tool_result.get("status_message"):
+                            yield json.dumps(tool_result["status_message"]) + "\n"
+                        
+                        # Yield status update: Finished
+                        yield json.dumps({
+                            "event": "status",
+                            "thread_id": self.thread_id,
+                            "message": "Tool finished. Generating answer...",
+                            "step": "generating"
+                        }) + "\n"
+                        
+                        # Check if we should return early (e.g. SQL query success or empty search)
+                        if not tool_result.get("should_continue", True):
+                            if tool_result.get("early_return"):
+                                # Early return response (e.g. no results found)
+                                final_reply = self.all_accumulated_text.strip() if self.all_accumulated_text.strip() else (
+                                    "Je n'ai pas trouvé d'informations correspondant à votre recherche."
+                                )
+                                final_meta = {
+                                    "usage": self.tracker.to_dict(),
+                                    "tool_used": self.tool_used,
+                                    "sources": []
+                                }
+                                await asyncio.to_thread(log_message, self.db, self.thread_id, "assistant", final_reply, final_meta)
+                                await asyncio.to_thread(update_thread_analytics, self.db, self.thread_id, self.tracker.total_tokens, self.tracker.cost)
+                                
+                                yield safe_json_dumps({
+                                    "event": "result",
+                                    "thread_id": self.thread_id,
+                                    "reply": final_reply,
+                                    "data": [],
+                                    "render": "none",
+                                    "sources": [],
+                                    "tool_used": self.tool_used,
+                                    "usage": self.tracker.to_dict()
+                                }) + "\n"
+                                return
+                            else:
+                                # Data return response (e.g. SQL Query Success)
+                                final_reply = self.all_accumulated_text.strip() if self.all_accumulated_text.strip() else f"{len(self.final_data)} résultats trouvés."
+                                final_meta = {
+                                    "usage": self.tracker.to_dict(),
+                                    "sql_query": self.final_sql,
+                                    "render_type": self.final_render,
+                                    "tool_used": self.tool_used,
+                                    "query_result": self.final_data,
+                                    "sources": self.final_sources if self.final_sources else None
+                                }
+                                await asyncio.to_thread(log_message, self.db, self.thread_id, "assistant", final_reply, final_meta)
+                                await asyncio.to_thread(update_thread_analytics, self.db, self.thread_id, self.tracker.total_tokens, self.tracker.cost)
+                                
+                                yield safe_json_dumps({
+                                    "event": "result",
+                                    "thread_id": self.thread_id,
+                                    "reply": final_reply,
+                                    "data": self.final_data,
+                                    "render": self.final_render,
+                                    "generated_query": self.final_sql,
+                                    "sources": self.final_sources,
+                                    "tool_used": self.tool_used,
+                                    "usage": self.tracker.to_dict()
+                                }) + "\n"
+                                return
+                        
+                        # Add tool result to messages for next turn
+                        self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_result["output"]})
+                        
+                        # Check if we should force final response
+                        if self.turn == self.max_turns - 1:
+                            self.force_final_response = True
+                        else:
+                            self.turn += 1
+                        continue
+                        
+                    except json.JSONDecodeError as e:
+                        tool_output = f"Failed to parse tool arguments: {e}"
+                        await asyncio.to_thread(
+                            log_message, self.db, self.thread_id, "tool", tool_output,
+                            {"tool_call_id": tc["id"]}
+                        )
+                        self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_output})
+                        self.turn += 1
+                        continue
             
-            # No tool calls - final response
-            result = await self._finalize_response()
-            yield safe_json_dumps(result) + "\n"
-            break
-        
-        logger.info(f"[{self.thread_id}] Completed. Tokens: {self.tracker.total_tokens}, Cost: ${self.tracker.cost:.6f}")
+                # No tool calls - final response
+                result = await self._finalize_response()
+                yield safe_json_dumps(result) + "\n"
+                break
+            
+            logger.info(f"[{self.thread_id}] Completed. Tokens: {self.tracker.total_tokens}, Cost: ${self.tracker.cost:.6f}")
+
+        except Exception as e:
+            logger.error(f"CRITICAL AGENT ERROR: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+            
+            error_msg = (
+                "Une erreur technique est survenue lors de l'analyse. "
+                "Veuillez réessayer avec une requête plus simple."
+            )
+            yield safe_json_dumps({
+                "event": "error",
+                "thread_id": self.thread_id,
+                "error": str(e),
+                "message": error_msg
+            }) + "\n"
 
 
 # Backward compatibility function

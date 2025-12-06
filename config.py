@@ -35,5 +35,5 @@ client = AsyncOpenAI(
     api_key=os.getenv("OPENROUTER_API_KEY"),
 )
 
-MODEL_NAME = "anthropic/claude-3-5-haiku"
+MODEL_NAME = "openai/gpt-4o-mini"  # Cost-effective conversation agent model
 

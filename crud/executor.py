@@ -16,11 +16,27 @@ def execute_sql(db: Session, query: str) -> Dict[str, Any]:
     if not validate_sql_safety(query):
         return {"success": False, "error": "Query failed safety validation."}
     
+    # Check for parameter placeholders (not supported - values must be embedded)
+    # Check for ? placeholders (SQLite style) - most common issue
+    if '?' in query:
+        logger.error("Query contains ? parameter placeholders. Values must be embedded directly.")
+        return {
+            "success": False, 
+            "error": "Query contains ? parameter placeholders. All values must be embedded directly in the SQL query (e.g., WHERE id = '123' not WHERE id = ?)."
+        }
+    # Check for :param placeholders (SQLAlchemy style) - simple check, may have false positives in strings but that's rare
+    if re.search(r':\w+', query) and not re.search(r"':\w+'", query):  # Allow :param in string literals
+        logger.error("Query contains :param parameter placeholders. Values must be embedded directly.")
+        return {
+            "success": False, 
+            "error": "Query contains :param parameter placeholders. All values must be embedded directly in the SQL query."
+        }
+    
     try:
         logger.info(f"Executing SQL: {query[:200]}...")
         
-        # SQLAlchemy text() requires dict params, not list
-        # The SQL specialist should use strftime() directly, not placeholders
+        # SQLAlchemy text() requires embedded values, not placeholders
+        # The SQL specialist should embed values directly (e.g., WHERE name = 'John' not WHERE name = ?)
         result = db.execute(text(query))
         rows = result.fetchall()
         columns = result.keys()
