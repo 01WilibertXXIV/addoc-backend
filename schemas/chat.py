@@ -11,6 +11,7 @@ class UserQuery(BaseModel):
     thread_id: Optional[str] = None
     user_id: Optional[str] = "default_user"
     user_name: Optional[str] = None  # Full name for "my/mes/mon" queries
+    model: Optional[str] = None  # Optional model override (e.g., "openai/gpt-4o-mini", "anthropic/claude-3-5-haiku")
 
 
 class SearchResult(RootModel[Dict[str, Any]]):

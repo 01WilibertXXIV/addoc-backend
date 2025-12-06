@@ -7,7 +7,7 @@ import logging
 from typing import Dict, Any
 from sqlalchemy.orm import Session
 
-from config import client, MODEL_NAME
+from config import client, SQL_MODEL
 from services.schema_tools import get_database_schema
 from crud.executor import execute_sql
 from services.prompts import SQL_SPECIALIST_PROMPT
@@ -73,7 +73,7 @@ async def run_sql_specialist(db: Session, request: str, tracker: UsageTracker) -
     
     try:
         response = await client.chat.completions.create(
-            model=MODEL_NAME,
+            model=SQL_MODEL,  # Use dedicated SQL model (reliable for JSON)
             messages=[
                 {"role": "system", "content": SQL_SPECIALIST_PROMPT.format(schema=schema)},
                 {"role": "user", "content": request}
@@ -84,12 +84,12 @@ async def run_sql_specialist(db: Session, request: str, tracker: UsageTracker) -
         )
         
         if response.usage:
-            tracker.add(response.usage, MODEL_NAME)
+            tracker.add(response.usage, SQL_MODEL)
         
         content = response.choices[0].message.content
         logger.info(f"SQL Specialist raw response: {content[:300]}...")
         
-        # Clean JSON response
+        # Clean JSON response - remove markdown code blocks
         content = content.replace("```json", "").replace("```", "").strip()
         
         # Find JSON boundaries
@@ -98,24 +98,48 @@ async def run_sql_specialist(db: Session, request: str, tracker: UsageTracker) -
         if start != -1 and end != -1:
             content = content[start:end + 1]
         
-        # Fix newlines in JSON string values (SQL queries often have newlines)
-        # Replace literal newlines within string values with escaped newlines or spaces
+        # Fix common JSON issues from LLM
         import re
-        # Pattern to match "sql_query": "..." with potential newlines
-        def fix_json_string(match):
-            key = match.group(1)
-            value = match.group(2)
-            # Replace newlines and carriage returns with spaces in the SQL query
-            value_cleaned = value.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
-            # Collapse multiple spaces
-            value_cleaned = re.sub(r' +', ' ', value_cleaned)
-            return f'{key}"{value_cleaned}"'
         
-        # Fix the sql_query field specifically
-        content = re.sub(r'("sql_query"\s*:\s*")(.*?)"', fix_json_string, content, flags=re.DOTALL)
+        # Fix double quotes at start of sql_query value (e.g., ""SELECT -> "SELECT)
+        # This happens when LLM adds extra quotes
+        content = re.sub(r'("sql_query"\s*:\s*)"+', r'\1"', content)
+        
+        # Fix newlines and normalize whitespace in SQL query
+        # Extract sql_query value, clean it, and put it back
+        sql_match = re.search(r'"sql_query"\s*:\s*"((?:[^"\\]|\\.)*)"', content, re.DOTALL)
+        if sql_match:
+            sql_value = sql_match.group(1)
+            # Unescape and clean
+            sql_value = sql_value.replace('\\"', '"').replace('\\n', ' ').replace('\\r', ' ').replace('\\t', ' ')
+            # Remove any leading/trailing quotes that shouldn't be there
+            sql_value = sql_value.strip('"').strip()
+            # Collapse multiple spaces
+            sql_value = re.sub(r' +', ' ', sql_value)
+            # Properly escape for JSON (escape backslashes first, then quotes)
+            sql_value = sql_value.replace('\\', '\\\\').replace('"', '\\"')
+            # Replace in content
+            content = re.sub(r'"sql_query"\s*:\s*"[^"]*"', f'"sql_query": "{sql_value}"', content, flags=re.DOTALL, count=1)
         
         logger.info(f"Parsing JSON: {content[:200]}...")
-        spec = json.loads(content)
+        
+        # Try to parse - if it fails, use regex fallback
+        try:
+            spec = json.loads(content)
+        except json.JSONDecodeError as e:
+            logger.warning(f"JSON parse failed: {e}. Using regex fallback...")
+            # Fallback: extract fields manually
+            sql_match = re.search(r'"sql_query"\s*:\s*"((?:[^"\\]|\\.)*)"', content, re.DOTALL)
+            render_match = re.search(r'"render_type"\s*:\s*"([^"]+)"', content)
+            
+            if sql_match:
+                sql = sql_match.group(1).replace('\\"', '"').replace('\\n', ' ').replace('\\r', ' ').strip('"').strip()
+                render = render_match.group(1) if render_match else "table"
+                spec = {"sql_query": sql, "render_type": render}
+                logger.info(f"Extracted via regex: sql={sql[:50]}..., render={render}")
+            else:
+                logger.error(f"Could not extract SQL from: {content[:500]}")
+                raise e
         sql = spec.get("sql_query", "").strip()
         render = spec.get("render_type", "table")
         

@@ -67,7 +67,7 @@ def get_user_threads(user_id: str, db: Session = Depends(get_db)):
 
 @router.get("/threads/{thread_id}/messages")
 def get_thread_messages(thread_id: str, db: Session = Depends(get_db)):
-    """Get all messages in a thread."""
+    """Get all messages in a thread with formatted metadata."""
     try:
         result = db.execute(
             text("""
@@ -84,12 +84,37 @@ def get_thread_messages(thread_id: str, db: Session = Depends(get_db)):
         messages = []
         for row in rows:
             msg = dict(zip(columns, row))
+            meta = {}
             if msg.get("metadata"):
                 try:
-                    msg["metadata"] = json.loads(msg["metadata"])
+                    meta = json.loads(msg["metadata"])
                 except:
                     pass
-            messages.append(msg)
+            
+            # Format assistant messages to match streaming response format
+            if msg["role"] == "assistant" and meta:
+                # Map metadata fields to streaming response format
+                formatted_msg = {
+                    "message_id": msg["message_id"],
+                    "role": msg["role"],
+                    "content": msg["content"],
+                    "created_at": msg["created_at"],
+                    "msg_order": msg["msg_order"],
+                    # Map metadata to streaming format
+                    "data": meta.get("query_result") if meta.get("query_result") else [],
+                    "render": meta.get("render_type") if meta.get("render_type") else "none",
+                    "generated_query": meta.get("sql_query") if meta.get("sql_query") else None,
+                    "sources": meta.get("sources") if meta.get("sources") else [],
+                    "tool_used": meta.get("tool_used") if meta.get("tool_used") else None,
+                    "usage": meta.get("usage") if meta.get("usage") else None,
+                    # Keep full metadata for backward compatibility
+                    "metadata": meta
+                }
+                messages.append(formatted_msg)
+            else:
+                # Regular messages (user, tool, etc.)
+                msg["metadata"] = meta
+                messages.append(msg)
         
         return messages
     except Exception as e:

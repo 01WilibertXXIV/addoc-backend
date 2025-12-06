@@ -36,4 +36,5 @@ client = AsyncOpenAI(
 )
 
 MODEL_NAME = "openai/gpt-4o-mini"  # Cost-effective conversation agent model
+SQL_MODEL = "openai/gpt-4o-mini"  # Dedicated model for SQL generation (must be good at JSON formatting)
 

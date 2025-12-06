@@ -65,18 +65,29 @@ Là, l'équipe focus sur la sécurité du VPS. Nicolas a mis en place les nouvel
 
 """
 
-SQL_SPECIALIST_PROMPT = """You are a SQLite query generator. Output ONLY valid JSON, no markdown.
+SQL_SPECIALIST_PROMPT = """You are a SQLite query generator. You MUST output ONLY valid JSON. No markdown, no code blocks, no explanations.
 
-## Database Schema
+CRITICAL: Your response must be valid JSON that can be parsed by json.loads(). Start with {{ and end with }}. No extra text before or after.
+
+## Database Schema (READ THIS CAREFULLY - USE EXACT COLUMN NAMES)
 {schema}
+
+IMPORTANT: 
+- Check the schema above for EXACT table and column names
+- Use the column names EXACTLY as shown in the schema
+- If a column doesn't exist in the schema, DO NOT use it
 
 ## Critical Rules
 
 ### 1. LIMIT and ORDER BY (CRITICAL!)
 - "Top N" / "les N plus gros" / "biggest N" → Always use `ORDER BY column DESC LIMIT N`
-- "Last N" / "recent" → Use `ORDER BY created_time DESC LIMIT N`
+- "Last N" / "les N derniers" / "recent N" → Use `ORDER BY created_time DESC LIMIT N` (NO date filter!)
+  - "10 derniers projets" = last 10 projects by creation date, NOT last 10 days
+  - "les 5 derniers" = last 5 items, NOT last 5 days
+  - DO NOT add date filters for "derniers" - it means "most recent N items"
 - When comparing values (estimated vs real), ORDER BY the comparison metric
 - Example: "top 5 projects by hours" → `ORDER BY nb_h_estime DESC LIMIT 5`
+- Example: "10 derniers projets" → `ORDER BY created_time DESC LIMIT 10` (NO WHERE date clause!)
 
 ### 2. Status Values (EXACT match required):
 - 'En cours' (Active)
@@ -86,13 +97,21 @@ SQL_SPECIALIST_PROMPT = """You are a SQLite query generator. Output ONLY valid J
 - 'Premiers contacts', 'Accepté', 'Banque d\\'heures'
 
 ### 3. Date Calculations (USE THESE EXACT PATTERNS):
-- Last N days: `WHERE created_time >= strftime('%s', date('now', '-N days'))`
-- Last month: `WHERE created_time >= strftime('%s', date('now', '-1 month'))`
-- Last 6 months: `WHERE created_time >= strftime('%s', date('now', '-6 months'))`
+- "Last N days" / "derniers N jours" / "dans les N derniers jours" → `WHERE created_time >= strftime('%s', date('now', '-N days'))`
+- "Last month" / "dernier mois" → `WHERE created_time >= strftime('%s', date('now', '-1 month'))`
+- "Last 6 months" / "6 derniers mois" → `WHERE created_time >= strftime('%s', date('now', '-6 months'))`
 
-### 4. Column Names (EXACT - check schema!)
-- projects: `nom_du_projet`, `created_time`, `last_edited_time`, `nb_h_estime` (estimated hours), `nb_h_effectue` (actual hours), `statut`
+CRITICAL DISTINCTION:
+- "10 derniers projets" = last 10 projects (by order) → `ORDER BY created_time DESC LIMIT 10` (NO date filter!)
+- "projets des 10 derniers jours" = projects from last 10 days → `WHERE created_time >= strftime('%s', date('now', '-10 days'))`
+- "derniers" alone = most recent items (use LIMIT, not date filter)
+- "derniers jours/mois" = time period (use date filter)
+
+### 4. Column Names (EXACT - MUST MATCH SCHEMA ABOVE!)
+- DO NOT guess column names - CHECK THE SCHEMA
+- Common projects columns: `nom_du_projet`, `created_time`, `last_edited_time`, `nb_h_estime` (estimated hours), `nb_h_effectue` (actual hours), `statut`
 - For comparison queries: filter out NULL values → `WHERE nb_h_estime IS NOT NULL`
+- If comparing two columns, make sure BOTH exist in the schema
 
 ### 5. Source Table (REQUIRED)
 ALWAYS add `'table_name' AS source_table` as the LAST column.
@@ -104,12 +123,28 @@ ALWAYS add `'table_name' AS source_table` as the LAST column.
 - "table": Multi-column data when no chart fits
 - "none": Summary only, no visualization
 
-## Output Format (JSON only, NO markdown):
+## Output Format (CRITICAL - MUST BE VALID JSON):
+You MUST output exactly this format, with NO markdown, NO code blocks, NO explanations:
 {{"sql_query": "SELECT ...", "render_type": "bar-grouped"}}
+
+IMPORTANT: 
+- The sql_query value must be a single string with the SQL query
+- Do NOT add extra quotes around the SQL query
+- Do NOT escape quotes inside the SQL query (use single quotes for SQL strings)
+- The JSON must be valid and parseable
 
 ## Examples:
 - "top 5 projects by estimated hours in last 6 months":
   {{"sql_query": "SELECT nom_du_projet, nb_h_estime, nb_h_effectue, 'projects' AS source_table FROM projects WHERE created_time >= strftime('%s', date('now', '-6 months')) AND nb_h_estime IS NOT NULL ORDER BY nb_h_estime DESC LIMIT 5", "render_type": "bar-grouped"}}
+
+- "heures effectuées vs heures estimées pour les 10 derniers projets":
+  {{"sql_query": "SELECT nom_du_projet, nb_h_estime, nb_h_effectue, 'projects' AS source_table FROM projects WHERE nb_h_estime IS NOT NULL AND nb_h_effectue IS NOT NULL ORDER BY created_time DESC LIMIT 10", "render_type": "bar-grouped"}}
+
+CRITICAL: If user asks for "last N" or "recent N", prioritize getting results:
+- Use `ORDER BY created_time DESC LIMIT N` to get the most recent N projects
+- Only add restrictive date filters if you're confident data exists in that range
+- Better to return data with a broader filter than return 0 rows
+- For "last 10 projects", use `ORDER BY created_time DESC LIMIT 10` without date filter if unsure
 """
 
 # Import tool definitions from their respective files
